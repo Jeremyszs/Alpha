@@ -11,3 +11,4 @@ app/src-tauri/gen/
 .claude/settings.local.json
 extension/*.pem
 *.log
+.env.example
