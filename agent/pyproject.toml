@@ -1,0 +1,40 @@
+[project]
+name = "deskai"
+version = "0.1.0"
+description = "Voice-controlled Windows desktop agent"
+authors = [
+    { name = "Jeremyszs", email = "jeremyrukmana@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "faster-whisper>=1.2.1",
+    "mcp>=2.3.0",
+    "mss>=10.2.0",
+    "numpy>=2.5.5",
+    "openai>=3.57.0",
+    "pillow>=13.0.0",
+    "piper-tts>=1.8.0",
+    "psutil>=7.2.2",
+    "pycaw>=20260927",
+    "pynput>=1.8.2",
+    "python-dotenv>=1.2.4",
+    "pywin32>=312",
+    "pywinauto>=0.6.9",
+    "sounddevice>=0.5.6",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+deskai = "deskai:main"
+deskai-probe = "deskai.probe:main"
+deskai-mics = "deskai.audio.mics:main"
+
+[project.optional-dependencies]
+gpu = [
+    "nvidia-cublas-cu12==12.8.4.1",
+    "nvidia-cudnn-cu12==9.10.2.21",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.8,<0.13.0"]
+build-backend = "uv_build"

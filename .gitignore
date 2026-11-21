@@ -1,0 +1,13 @@
+.env
+mcp.json
+agent/.venv/
+agent/**/__pycache__/
+app/node_modules/
+app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/
+.remember/
+.impeccable/
+.claude/settings.local.json
+extension/*.pem
+*.log

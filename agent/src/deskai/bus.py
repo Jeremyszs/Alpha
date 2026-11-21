@@ -1,0 +1,112 @@
+"""Local WebSocket bridge to the Tauri overlay.
+
+Agent -> UI messages (JSON):
+  {"type": "state", "state": "idle|listening|working|confirm|speaking", "text": str}
+  {"type": "level", "value": 0..1}           mic level while listening
+  {"type": "caption", "text": str}           spoken reply, shown as a subtitle
+  {"type": "ghost", "x": int, "y": int}      physical screen px of the next click; x=-1 hides it
+  {"type": "glow", "on": bool}               agent is driving the machine
+
+UI -> agent messages:
+  {"type": "panic"}                          stop everything
+  {"type": "command", "text": str}           typed command (tray / dev)
+
+Only clients that know the token can connect, and browser origins are refused,
+so a web page cannot drive the agent through localhost.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+from typing import Any, Awaitable, Callable
+from urllib.parse import parse_qs, urlparse
+
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.http11 import Request, Response
+
+from .config import DATA_DIR, settings
+
+log = logging.getLogger("deskai.bus")
+
+ALLOWED_ORIGINS = {None, "http://tauri.localhost", "https://tauri.localhost", "tauri://localhost",
+                   "http://localhost:1420"}
+
+
+class Bus:
+    def __init__(self) -> None:
+        self.clients: set[ServerConnection] = set()
+        self.token = settings.ws_token or secrets.token_urlsafe(24)
+        self.on_message: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+        self._last_state: dict[str, Any] = {"type": "state", "state": "idle", "text": ""}
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    # -- outbound ---------------------------------------------------------
+    def emit(self, type_: str, **payload: Any) -> None:
+        """Fire-and-forget broadcast. Safe to call from any thread."""
+        loop = self.loop
+        if loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not loop:
+            loop.call_soon_threadsafe(lambda: self.emit(type_, **payload))
+            return
+        msg = {"type": type_, **payload}
+        if type_ == "state":
+            self._last_state = msg
+        if not self.clients:
+            return
+        data = json.dumps(msg)
+        for ws in list(self.clients):
+            asyncio.ensure_future(self._send(ws, data))
+
+    async def _send(self, ws: ServerConnection, data: str) -> None:
+        try:
+            await ws.send(data)
+        except Exception:
+            self.clients.discard(ws)
+
+    def state(self, state: str, text: str = "") -> None:
+        self.emit("state", state=state, text=text)
+
+    # -- server -----------------------------------------------------------
+    def _check(self, conn: ServerConnection, request: Request) -> Response | None:
+        origin = request.headers.get("Origin")
+        token = parse_qs(urlparse(request.path).query).get("token", [""])[0]
+        if origin not in ALLOWED_ORIGINS or not secrets.compare_digest(token, self.token):
+            log.warning("refused ws client origin=%s", origin)
+            return Response(403, "Forbidden", Headers(), b"forbidden\n")
+        return None
+
+    async def _handler(self, ws: ServerConnection) -> None:
+        self.clients.add(ws)
+        await self._send(ws, json.dumps(self._last_state))
+        try:
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if self.on_message:
+                    await self.on_message(msg)
+        finally:
+            self.clients.discard(ws)
+
+    async def serve(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        (DATA_DIR / "ws.json").write_text(json.dumps({
+            "url": f"ws://{settings.ws_host}:{settings.ws_port}/?token={self.token}",
+        }))
+        async with serve(self._handler, settings.ws_host, settings.ws_port,
+                         process_request=self._check):
+            log.info("ui bridge on ws://%s:%s", settings.ws_host, settings.ws_port)
+            await asyncio.Future()
+
+
+bus = Bus()

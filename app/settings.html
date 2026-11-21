@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Deskai Settings</title>
+    <link rel="stylesheet" href="/src/settings.css" />
+  </head>
+  <body>
+    <div class="app">
+      <nav class="sidebar" aria-label="Settings sections">
+        <ul class="nav" id="nav"></ul>
+        <p class="status" id="status"><span class="dot"></span><span id="status-text">Connecting…</span></p>
+      </nav>
+      <main class="content" id="content" tabindex="-1"></main>
+    </div>
+
+    <div class="savebar" id="savebar" role="region" aria-label="Unsaved changes">
+      <p>Changes apply when the assistant restarts.</p>
+      <button class="btn" id="revert" type="button">Revert</button>
+      <button class="btn btn-primary" id="apply" type="button">Apply and Restart</button>
+    </div>
+
+    <script type="module" src="/src/settings.ts"></script>
+  </body>
+</html>

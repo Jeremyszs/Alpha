@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Deskai</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="glow" id="glow" aria-hidden="true">
+      <div class="glow-band"></div>
+      <div class="glow-band glow-soft"></div>
+    </div>
+
+    <svg class="ghost" id="ghost" viewBox="0 0 64 64" aria-hidden="true">
+      <circle class="ghost-fill" cx="32" cy="32" r="14" />
+      <circle class="ghost-ring" cx="32" cy="32" r="14" />
+    </svg>
+
+    <div class="stage">
+      <div class="pill" id="pill" data-state="idle" role="status" aria-live="polite">
+        <span class="lead" aria-hidden="true">
+          <span class="orb" id="orb"></span>
+          <svg class="glyph" id="glyph" viewBox="0 0 24 24"></svg>
+        </span>
+        <div class="body">
+          <canvas class="wave" id="wave" width="240" height="40" aria-hidden="true"></canvas>
+          <p class="line" id="line"></p>
+          <div class="ask" id="ask">
+            <p class="question" id="question"></p>
+            <p class="answers">
+              <span class="chip">Say “No”</span>
+              <span class="chip chip-yes">Say “Yes”</span>
+            </p>
+          </div>
+        </div>
+      </div>
+      <p class="caption" id="caption"></p>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

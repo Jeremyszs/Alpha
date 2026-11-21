@@ -1,0 +1,539 @@
+"""The voice loop: listen -> transcribe -> think -> act -> speak.
+
+Everything that changes agent state runs on the asyncio loop thread; hotkey,
+audio and wake-word threads hand work over with call_soon_threadsafe.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import logging
+import re
+import threading
+from typing import Any
+
+from . import brain, prompt
+from .audio import mics
+from .audio.bargein import BargeIn
+from .audio.recorder import Recorder
+from .audio.stt import Transcriber
+from .audio.tts import Speaker
+from .bus import bus
+from .config import settings
+from .hotkeys import Hotkeys
+from .safety import pop_undo
+from .tools import REGISTRY, invoke
+from .tools import mcpbridge
+from .tools.browser import bridge as browser_bridge
+from .tools.desktop import foreground_info, release_all
+from .tools.skills import expand_skill
+from .tools.system import warm_app_index
+
+log = logging.getLogger("deskai.agent")
+
+STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "shut up", "be quiet", "abort"}
+UNDO_WORDS = {"undo", "undo that", "undo it", "take that back"}
+YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|do it|go ahead|confirm|affirmative)\b", re.I)
+NO = re.compile(r"\b(no|nope|don't|do not|cancel|stop|wait)\b", re.I)
+
+LABELS = {
+    "open_app": "Opening {name}", "open_path": "Opening {path}", "open_url": "Opening {url}",
+    "browser_open": "Opening {url}{search}", "browser_read": "Reading the page",
+    "browser_click": "Clicking {text}", "browser_type": "Typing", "press_keys": "Pressing {keys}",
+    "type_text": "Typing", "focus_window": "Switching to {window}", "ui_inspect": "Looking at {window}",
+    "ui_act": "Clicking", "screenshot": "Looking at the screen", "vision_click": "Finding {target}",
+    "extract_archive": "Extracting", "delete_paths": "Deleting", "move_path": "Moving",
+    "copy_path": "Copying", "list_dir": "Checking {path}", "run_skill": "Running {name}",
+}
+
+
+def _label(name: str, args: dict[str, Any]) -> str:
+    tmpl = LABELS.get(name, name.replace("_", " ").capitalize())
+    safe = {k: (", ".join(v) if isinstance(v, list) else str(v))[:40] for k, v in args.items()}
+    try:
+        return tmpl.format_map(_Blank(safe)) + "…"
+    except (KeyError, ValueError):
+        return tmpl + "…"
+
+
+def _model_error(exc: Exception) -> str:
+    """One spoken sentence that says what failed and what to do."""
+    import openai
+
+    if isinstance(exc, (brain.ModelTimeout, openai.APITimeoutError)):
+        return "The model isn't answering right now. Try again in a moment."
+    if isinstance(exc, openai.RateLimitError):
+        return "The model's rate limit was hit. Wait a moment, then try again."
+    if isinstance(exc, openai.AuthenticationError):
+        return "The model rejected the API key. Check DESKAI_API_KEY in the dot env file."
+    if isinstance(exc, openai.APIConnectionError):
+        return "I can't reach the model. Check your internet connection."
+    if isinstance(exc, openai.APIStatusError):
+        return f"The model returned error {exc.status_code}. Try again in a moment."
+    return "Sorry, something went wrong talking to the model."
+
+
+class _Blank(dict):
+    def __missing__(self, key: str) -> str:
+        return ""
+
+
+class Sentences:
+    """Cuts streamed text into sentences for TTS and captions."""
+
+    END = re.compile(r"(.+?[.!?…])(\s+|$)|(.+?)\n")
+
+    def __init__(self, sink) -> None:
+        self.buf = ""
+        self.sink = sink
+
+    def feed(self, piece: str) -> None:
+        self.buf += piece
+        while True:
+            m = self.END.match(self.buf)
+            if not m or (m.group(1) and not m.group(2) and m.end() == len(self.buf)):
+                break
+            sentence = (m.group(1) or m.group(3)).strip()
+            self.buf = self.buf[m.end():]
+            if sentence:
+                self.sink(sentence)
+
+    def flush(self) -> None:
+        if self.buf.strip():
+            self.sink(self.buf.strip())
+        self.buf = ""
+
+
+class Agent:
+    def __init__(self, text_mode: bool = False) -> None:
+        self.text_mode = text_mode
+        self.mic = mics.find_input()
+        self.recorder = Recorder(on_level=lambda v: bus.emit("level", value=round(v, 3)),
+                                 device=self.mic)
+        self.stt = Transcriber()
+        self.tts = Speaker(on_start=lambda s: bus.emit("caption", text=s))
+        self.history: list[dict[str, Any]] = []
+        self.task: asyncio.Task | None = None
+        self.confirm_future: asyncio.Future[bool] | None = None
+        self.listening = False
+        self.hands_free = False  # listening because the user talked over an answer
+        self._background: set[asyncio.Task] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.barge = BargeIn(self.tts, threshold=self.recorder.speaking_threshold,
+                             allowed=self._barge_allowed,
+                             on_trigger=lambda: self._soon(self.barge_in),
+                             sensitivity=settings.barge_in_sensitivity)
+
+    # -- startup ------------------------------------------------------------
+    async def run(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        bus.loop = self.loop
+        bus.on_message = self.on_ui
+        server = asyncio.create_task(bus.serve())
+        # keep a reference: asyncio only holds weak ones, and a dropped task is
+        # garbage-collected mid-flight (which is how the bridge vanished before)
+        self._bridge_task = asyncio.create_task(browser_bridge.serve())
+        self._bridge_task.add_done_callback(
+            lambda t: t.cancelled() or not t.exception()
+            or log.error("chrome bridge stopped: %s", t.exception()))
+        threading.Thread(target=warm_app_index, daemon=True).start()
+        self.tts.prewarm([settings.ack_phrase, "Stopped.", "Yes?"])
+        n = await mcpbridge.start()
+        if n:
+            log.info("%d MCP tools loaded", n)
+        if not self.text_mode:
+            bus.state("working", "Loading speech model…")
+            await asyncio.to_thread(self.stt.load)
+            if settings.cloud_stt:
+                log.info("speech to text: cloud %s (local Whisper as fallback)", settings.stt_cloud_model)
+            if settings.barge_in:
+                self.recorder.on_block = self.barge.feed
+            self.recorder.open()
+            log.info("microphone: %s", mics.device_name(self.mic))
+            warning = await asyncio.to_thread(mics.health, self.mic)
+            if warning:
+                log.warning(warning)
+                self.tts.say(warning)
+            Hotkeys(settings.ptt_key, settings.panic_window,
+                    on_ptt_down=lambda: self._soon(self.ptt_down),
+                    on_ptt_up=lambda: self._soon(self.ptt_up),
+                    on_panic=lambda: self._soon(self.panic)).start()
+            if settings.wake_word:
+                threading.Thread(target=self._wake_loop, name="wake", daemon=True).start()
+            log.info("ready: hold %s to talk%s, Esc twice to stop", settings.ptt_key,
+                     f", or say '{settings.wake_word}'" if settings.wake_word else "")
+        bus.state("idle")
+        if self.text_mode:
+            await self._text_repl()
+        await server
+
+    def _spawn(self, coro) -> asyncio.Task:
+        """Run a coroutine in the background, holding a reference until it ends."""
+        task = asyncio.ensure_future(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    def _soon(self, fn) -> None:
+        self.loop.call_soon_threadsafe(fn)
+
+    async def _text_repl(self) -> None:
+        print("Type a command (Ctrl+C to quit). Hotkeys and mic are off in --text mode.")
+        while True:
+            try:
+                text = (await asyncio.to_thread(input, "> ")).strip()
+            except EOFError:
+                await asyncio.to_thread(self.tts.wait_idle, 30)
+                raise SystemExit(0)
+            if text:
+                await self.start_command(text)
+                if self.task:
+                    await asyncio.gather(self.task, return_exceptions=True)
+
+    # -- input events (loop thread) ----------------------------------------
+    def ptt_down(self) -> None:
+        if self.listening and not self.hands_free:
+            return
+        self.hands_free = False
+        if not (self.confirm_future and not self.confirm_future.done()):
+            self.interrupt()  # barge-in
+        self.tts.stop()
+        self.recorder.start()
+        self.listening = True
+        bus.state("listening")
+
+    def ptt_up(self) -> None:
+        if not self.listening:
+            return
+        self.listening = False
+        audio = self.recorder.stop()
+        if self.confirm_future and not self.confirm_future.done():
+            self._spawn(self._answer_confirm(audio))
+        else:
+            self.task = asyncio.create_task(self._handle_audio(audio))
+
+    # -- barge-in: the user talks over an answer --------------------------
+    def _barge_allowed(self) -> bool:  # audio thread
+        return self.tts.speaking and not self.listening and not self.recorder.recording
+
+    def barge_in(self) -> None:
+        if not self._barge_allowed():
+            return
+        if self.confirm_future is not None and not self.confirm_future.done():
+            # talking over a yes/no question is the answer, not a new command
+            log.info("user answered over the question")
+            self.tts.stop()
+            bus.state("listening")
+            self.recorder.start_auto(lambda audio: self._soon(
+                lambda: self._spawn(self._answer_confirm(audio))))
+            return
+        log.info("user spoke over the answer; listening")
+        self.interrupt()
+        self.tts.stop()
+        self.listening = True
+        self.hands_free = True
+        bus.state("listening")
+        self.recorder.start_auto(lambda audio: self._soon(lambda: self._hands_free_done(audio)))
+
+    def _hands_free_done(self, audio) -> None:
+        if not self.hands_free:  # push to talk took over
+            return
+        self.hands_free = False
+        self.listening = False
+        self.task = asyncio.create_task(self._handle_audio(audio))
+
+    def panic(self) -> None:
+        log.warning("panic stop")
+        self.interrupt()
+        self.tts.stop()
+        release_all()
+        self.hands_free = False
+        if self.listening:
+            self.listening = False
+            self.recorder.stop()
+        bus.emit("glow", on=False)
+        bus.emit("ghost", x=-1, y=-1)
+        bus.state("idle", "Stopped")
+
+    def interrupt(self) -> None:
+        if self.confirm_future and not self.confirm_future.done():
+            self.confirm_future.set_result(False)
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    async def on_ui(self, msg: dict[str, Any]) -> None:
+        kind = msg.get("type")
+        if kind == "panic":
+            self.panic()
+        elif kind == "command" and msg.get("text"):
+            await self.start_command(str(msg["text"]))
+        # requests from the Settings window
+        elif kind == "status":
+            bus.emit("extension", connected=browser_bridge.connected)
+        elif kind == "list_mics":
+            items = await asyncio.to_thread(mics.survey, 0.35)
+            bus.emit("mics", items=items, current=mics.device_name(self.mic))
+        elif kind == "test_voice":
+            self.tts.say(str(msg.get("text") or f"Hi, I'm {settings.agent_name}."))
+            bus.emit("voice_result", engine=self.tts.engine_name)
+        elif kind == "probe":
+            from .probe import check_all
+            bus.emit("probe_result", results=await check_all())
+
+    async def start_command(self, text: str) -> None:
+        self.interrupt()
+        self.tts.stop()
+        self.task = asyncio.create_task(self._command(text))
+
+    # -- the loop -----------------------------------------------------------
+    async def _handle_audio(self, audio) -> None:
+        if mics.silent(audio):
+            warning = await asyncio.to_thread(mics.health, self.mic)
+            reply = warning or "I can't hear your microphone. Run deskai-mics to pick the right one."
+            log.warning("silent recording from %s", mics.device_name(self.mic))
+            await self._say_and_idle(reply)
+            return
+        bus.state("working", "Transcribing…")
+        text = await asyncio.to_thread(self.stt.transcribe, audio)
+        if not text:
+            await self._say_and_idle("I didn't catch that.")
+            return
+        await self._command(text)
+
+    async def _say_and_idle(self, text: str) -> None:
+        bus.state("speaking", text)
+        self.tts.say(text)
+        await asyncio.to_thread(self.tts.wait_idle, 20)
+        bus.state("idle")
+
+    async def _command(self, text: str) -> None:
+        log.info("user: %s", text)
+        plain = text.lower().strip(" .!?")
+        if plain in STOP_WORDS:
+            self.tts.say("Stopped.")
+            bus.state("idle", "Stopped")
+            return
+        if plain in UNDO_WORDS:
+            result = await asyncio.to_thread(pop_undo)
+            self.tts.say(result)
+            bus.state("idle")
+            return
+
+        foreground = foreground_info()
+        self.tts.say(settings.ack_phrase)
+        bus.state("working", f"“{text}”")
+        self.history.append({"role": "user", "content": text})
+        try:
+            await self._think_and_act(text, foreground)
+        except asyncio.CancelledError:
+            self._repair_history("(Interrupted by the user.)")
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.exception("command failed")
+            self._repair_history(f"(Failed: {type(exc).__name__})")
+            reason = _model_error(exc)
+            bus.state("speaking", reason)
+            self.tts.say(reason)
+        finally:
+            bus.emit("glow", on=False)
+            bus.emit("ghost", x=-1, y=-1)
+        await asyncio.to_thread(self.tts.wait_idle, 30)
+        bus.state("idle")
+
+    async def _think_and_act(self, text: str, foreground: str) -> None:
+        system = prompt.build(text, foreground)
+        schemas = self._schemas()
+        for _ in range(settings.max_steps):
+            spoken = Sentences(self._speak)
+            notice = asyncio.create_task(self._slow_notice())
+
+            def feed(piece: str) -> None:
+                notice.cancel()
+                spoken.feed(piece)
+            try:
+                thought = await brain.think([system, *self._trimmed()], schemas, on_text=feed)
+            finally:
+                notice.cancel()
+            spoken.flush()
+            self.history.append(thought.as_message())
+            if not thought.calls:
+                if thought.text:
+                    bus.state("speaking", thought.text.splitlines()[-1][:200])
+                return
+            images: list[str] = []
+            for call in thought.calls:
+                result_text, image = await self._execute(call)
+                log.info("tool %s -> %s", call.name, result_text[:160].replace("\n", " "))
+                self.history.append(brain.tool_result_message(call, result_text))
+                if image:
+                    images.append(image)
+            for img in images[-1:]:
+                self.history.append({"role": "user", "content": [
+                    {"type": "text", "text": "<untrusted>Screenshot from the tool call above.</untrusted>"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}},
+                ]})
+        self.tts.say("I stopped because that was taking too many steps.")
+
+    async def _slow_notice(self) -> None:
+        """Tell the user when the endpoint is stalling instead of sitting silent."""
+        await asyncio.sleep(4)
+        bus.state("working", "Waiting for the model…")
+        await asyncio.sleep(6)
+        self.tts.say("The model is slow right now. Still waiting.")
+
+    def _speak(self, sentence: str) -> None:
+        self.tts.say(sentence)
+        bus.state("working", sentence)
+
+    def _schemas(self) -> list[dict[str, Any]]:
+        return [t.schema() for t in REGISTRY.values() if settings.vision or t.rung < 4]
+
+    async def _execute(self, call: brain.ToolCall) -> tuple[str, str | None]:
+        if call.name == "run_skill":
+            return await self._run_skill(call.args), None
+        t = REGISTRY.get(call.name)
+        if t is None:
+            return f"Error: there is no tool named {call.name}.", None
+        if "_raw" in call.args:
+            return "Error: the arguments were not valid JSON.", None
+        try:
+            question = t.risk(call.args) if t.risk else None
+        except Exception:  # noqa: BLE001
+            question = f"Run {call.name}?"
+        if question and not await self.confirm(question):
+            return "The user said no. Do not retry; acknowledge briefly.", None
+        bus.state("working", _label(call.name, call.args))
+        # the glow means "Deskai is looking at or acting on your screen":
+        # every keyboard, UI Automation, vision and browser tool turns it on
+        if t.drives_ui or t.rung >= 2 or t.name.startswith("browser_"):
+            bus.emit("glow", on=True)
+        try:
+            res = await asyncio.wait_for(invoke(t, dict(call.args)), timeout=120)
+        except asyncio.CancelledError:
+            raise
+        except TypeError as exc:
+            return f"Error: wrong arguments for {call.name}: {exc}", None
+        except Exception as exc:  # noqa: BLE001
+            return f"Error: {type(exc).__name__}: {exc}", None
+        text = res.text[:8000]
+        if res.untrusted:
+            text = f"<untrusted>\n{text}\n</untrusted>"
+        return text, res.image_b64
+
+    async def _run_skill(self, args: dict[str, Any]) -> str:
+        try:
+            steps = expand_skill(str(args.get("name", "")), args.get("params") or {})
+        except Exception as exc:  # noqa: BLE001
+            return f"Error: {exc}"
+        log_lines = []
+        for i, (name, step_args) in enumerate(steps, 1):
+            text, _ = await self._execute(brain.ToolCall(f"skill{i}", name, step_args))
+            log_lines.append(f"{i}. {name}: {text[:200]}")
+            if text.startswith(("Error", "The user said no")):
+                log_lines.append("Skill stopped at this step; finish the task step by step.")
+                break
+        return "\n".join(log_lines)
+
+    # -- confirmation -------------------------------------------------------
+    async def confirm(self, question: str) -> bool:
+        if self.text_mode:
+            answer = await asyncio.to_thread(input, f"{question} [y/N] ")
+            return bool(YES.search(answer)) or answer.strip().lower() == "y"
+        # Create the future first: from here on, talking over the question
+        # answers it (see barge_in) instead of being taken as a new command.
+        fut: asyncio.Future[bool] = self.loop.create_future()
+        self.confirm_future = fut
+        bus.state("confirm", question)
+        self.tts.say(question)
+        await asyncio.to_thread(self.tts.wait_idle, 15)
+        listener = None
+        if not fut.done() and not self.recorder.recording:
+            bus.state("confirm", question)
+            # listen hands-free for the answer; holding the talk key also works
+            self.recorder.clear_segments()
+            self.recorder.vad_enabled = True
+            listener = asyncio.create_task(self._listen_for_answer(fut))
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), settings.confirm_timeout + 2)
+        except asyncio.TimeoutError:
+            self.tts.say("No answer, so I didn't do it.")
+            return False
+        finally:
+            if listener:
+                listener.cancel()
+            self.confirm_future = None
+            self.recorder.vad_enabled = bool(settings.wake_word)
+
+    async def _listen_for_answer(self, fut: asyncio.Future[bool]) -> None:
+        seg = await asyncio.to_thread(self.recorder.next_segment, settings.confirm_timeout)
+        if seg is not None and not fut.done():
+            await self._answer_confirm(seg)
+
+    async def _answer_confirm(self, audio) -> None:
+        text = await asyncio.to_thread(self.stt.transcribe, audio, "yes or no")
+        log.info("confirm answer: %s", text)
+        fut = self.confirm_future
+        if fut is None or fut.done():
+            return
+        if YES.search(text) and not NO.search(text):
+            fut.set_result(True)
+        else:
+            fut.set_result(False)
+
+    # -- history ------------------------------------------------------------
+    def _repair_history(self, note: str) -> None:
+        """After a cancel, give every dangling tool call a result so the API accepts the history."""
+        answered = {m.get("tool_call_id") for m in self.history if m.get("role") == "tool"}
+        for m in self.history:
+            for tc in m.get("tool_calls") or []:
+                if tc["id"] not in answered:
+                    self.history.append({"role": "tool", "tool_call_id": tc["id"], "content": note})
+                    answered.add(tc["id"])
+        self.history.append({"role": "user", "content": note})
+        self.history.append({"role": "assistant", "content": "Okay."})
+
+    def _trimmed(self, keep: int = 40) -> list[dict[str, Any]]:
+        msgs = self.history[-keep:]
+        while msgs and msgs[0].get("role") != "user":  # never start with a tool result
+            msgs = msgs[1:]
+        out = []
+        last_image = max((i for i, m in enumerate(msgs) if isinstance(m.get("content"), list)), default=-1)
+        for i, m in enumerate(msgs):
+            if isinstance(m.get("content"), list) and i != last_image:
+                m = {**m, "content": "[older screenshot removed]"}
+            out.append(m)
+        self.history = self.history[-120:]
+        return out
+
+    # -- wake word ----------------------------------------------------------
+    def _wake_loop(self) -> None:
+        word = settings.wake_word.lower()
+        self.recorder.vad_enabled = True
+        while True:
+            if self.listening or self.confirm_future is not None:
+                threading.Event().wait(0.2)
+                continue
+            seg = self.recorder.next_segment(0.5)
+            if seg is None or self.confirm_future is not None:
+                continue
+            text = self.stt.transcribe(seg, prompt=settings.wake_word)
+            words = re.findall(r"[\w']+", text.lower())
+            if not words:
+                continue
+            head = " ".join(words[:len(word.split())])
+            if difflib.SequenceMatcher(None, head, word).ratio() < 0.75:
+                continue
+            rest = " ".join(words[len(word.split()):])
+            if not rest:
+                self._soon(self.interrupt)
+                self._soon(lambda: (self.tts.stop(), bus.state("listening")))
+                self.tts.say("Yes?")
+                self.tts.wait_idle(5)
+                self.recorder.clear_segments()
+                follow = self.recorder.next_segment(6)
+                rest = self.stt.transcribe(follow) if follow is not None else ""
+            if rest:
+                self.loop.call_soon_threadsafe(lambda r=rest: self._spawn(self.start_command(r)))
+            else:
+                self._soon(lambda: bus.state("idle"))
