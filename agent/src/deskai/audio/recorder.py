@@ -3,6 +3,7 @@ and voice-activity segments for the wake word."""
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -12,9 +13,12 @@ from typing import Callable
 import numpy as np
 import sounddevice as sd
 
+log = logging.getLogger("deskai.recorder")
+
 RATE = 16_000
 BLOCK = 480  # 30 ms
-PAUSE_BLOCKS = 25  # ~750 ms of quiet ends a hands-free clip
+PAUSE_BLOCKS = 45  # ~1.35 s of quiet ends a hands-free clip (natural pauses are shorter)
+SUSTAIN = 0.5  # once speaking, only a level below half the start threshold counts as quiet
 MAX_SECONDS = 15
 
 
@@ -59,19 +63,45 @@ class Recorder:
             self._stream = None
 
     def speaking_threshold(self) -> float:
-        return max(0.012, self.noise * 3.5)
+        return max(0.008, self.noise * 3.5)
 
     def _callback(self, indata, frames, time_info, status) -> None:  # audio thread
+        # An exception escaping a PortAudio callback stops the whole stream, which
+        # is a mic that silently goes deaf. Log it and keep the stream alive.
+        try:
+            self._process(indata)
+        except Exception:
+            log.exception("audio callback error (stream kept alive)")
+
+    def ensure_open(self) -> bool:
+        """Reopen the input stream if it died. Returns True when it had to."""
+        s = self._stream
+        if s is not None and s.active:
+            return False
+        log.warning("microphone stream was not active; reopening")
+        try:
+            if s is not None:
+                s.close()
+        except Exception:
+            pass
+        self._stream = None
+        self.open()
+        return True
+
+    def _process(self, indata) -> None:
         block = indata[:, 0].copy()
         rms = float(np.sqrt(np.mean(block * block)) + 1e-9)
-        loud = rms > self.speaking_threshold()
+        start_level = self.speaking_threshold()
+        loud = rms > start_level
+        # hysteresis: mid-sentence dips and soft syllables must not end the clip
+        voiced = rms > start_level * SUSTAIN
         finished: np.ndarray | None = None
         with self._lock:
             self._ring.append(block)
             if self._recording:
                 self._frames.append(block)
                 if self._auto_done is not None:
-                    self._quiet = 0 if loud else self._quiet + 1
+                    self._quiet = 0 if voiced else self._quiet + 1
                     too_long = len(self._frames) * BLOCK > RATE * MAX_SECONDS
                     if self._quiet > PAUSE_BLOCKS or too_long:
                         finished = np.concatenate(self._frames)
@@ -89,17 +119,17 @@ class Recorder:
         if self.on_block:
             self.on_block(rms)
         if self.vad_enabled:
-            self._vad(block, loud)
+            self._vad(block, loud, voiced)
 
-    def _vad(self, block: np.ndarray, speaking: bool) -> None:
+    def _vad(self, block: np.ndarray, loud: bool, voiced: bool) -> None:
         if not self._in_speech:
-            if speaking:
+            if loud:
                 self._in_speech = True
                 self._speech = list(self._ring)[-10:]  # 300 ms of lead-in
                 self._silent_blocks = 0
             return
         self._speech.append(block)
-        self._silent_blocks = 0 if speaking else self._silent_blocks + 1
+        self._silent_blocks = 0 if voiced else self._silent_blocks + 1
         too_long = len(self._speech) * BLOCK > RATE * MAX_SECONDS
         if self._silent_blocks > PAUSE_BLOCKS or too_long:
             clip = np.concatenate(self._speech)

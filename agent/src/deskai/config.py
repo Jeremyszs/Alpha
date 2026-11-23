@@ -13,6 +13,8 @@ from dotenv import load_dotenv
 
 AGENT_DIR = Path(__file__).resolve().parents[2]  # .../Deskai/agent
 ROOT_DIR = AGENT_DIR.parent  # .../Deskai
+# Deterministic Chrome extension ID derived from the public "key" in extension/manifest.json.
+DEFAULT_BRIDGE_EXTENSION_ID = "kmnondacoaocpjcbppnbahjhkamdmida"
 # ~/.deskai rather than %LOCALAPPDATA%: Windows redirects AppData for apps
 # launched from packaged (MSIX) programs, which would split logs, the Chrome
 # profile and the trash into two places depending on how Deskai was started.
@@ -119,7 +121,7 @@ class Settings:
 
     # UI bridge
     ws_host: str = "127.0.0.1"
-    ws_port: int = field(default_factory=lambda: int(_env("WS_PORT", "8765")))
+    ws_port: int = field(default_factory=lambda: int(_env("WS_PORT", "48765")))
     ws_token: str = field(default_factory=lambda: _env("WS_TOKEN"))
 
     # Safety
@@ -132,6 +134,9 @@ class Settings:
     # Browser
     # the Deskai Bridge Chrome extension connects here
     bridge_port: int = field(default_factory=lambda: int(_env("BRIDGE_PORT", "8766")))
+    bridge_extension_id: str = field(
+        default_factory=lambda: _env("BRIDGE_EXTENSION_ID", DEFAULT_BRIDGE_EXTENSION_ID)
+    )
 
     @property
     def vision_model_name(self) -> str:
@@ -141,6 +146,7 @@ class Settings:
 settings = Settings()
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+BROWSER_PAIRING_FILE = DATA_DIR / "browser-pairing.json"
 ADAPTERS_DIR = AGENT_DIR / "adapters"
 SKILLS_DIR = AGENT_DIR / "skills"
 TRASH_DIR = DATA_DIR / "trash"

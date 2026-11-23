@@ -91,7 +91,7 @@ fn start_agent_process(token: &str) -> Option<Child> {
 fn spawn_agent() -> Agent {
     let managed = std::env::var_os("DESKAI_NO_AGENT").is_none();
     let token = random_token();
-    let port = std::env::var("DESKAI_WS_PORT").unwrap_or_else(|_| "8765".into());
+    let port = std::env::var("DESKAI_WS_PORT").unwrap_or_else(|_| "48765".into());
     let child = if managed { start_agent_process(&token) } else { None };
     Agent { managed, token, port, child: Mutex::new(child) }
 }
@@ -248,7 +248,9 @@ fn needs_setup() -> bool {
 pub fn run() {
     tauri::Builder::default()
         .manage(spawn_agent())
-        .invoke_handler(tauri::generate_handler![ws_url, agent_restart, settings_load, settings_save, open_folder])
+        .invoke_handler(tauri::generate_handler![
+            ws_url, agent_restart, settings_load, settings_save, open_folder
+        ])
         .setup(|app| {
             let overlay = app.get_webview_window("overlay").expect("overlay window");
             overlay.set_ignore_cursor_events(true)?;

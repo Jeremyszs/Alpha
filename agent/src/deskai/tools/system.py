@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import ctypes
 import difflib
+import errno
 import json
+import ntpath
 import os
+import re
 import shutil
 import subprocess
 import tarfile
 import time
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..config import TRASH_DIR
-from ..safety import ensure_allowed, pop_undo, push_undo, resolve
+from ..safety import ensure_allowed, has_risky_extension, pop_undo, push_undo, readable_text_path, resolve
 from .base import Result, S, tool
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
@@ -29,6 +35,12 @@ ALIASES = {
     "settings": "ms-settings:", "control panel": "control.exe",
 }
 
+_INTERPRETERS = frozenset({
+    "cmd", "powershell", "pwsh", "wt", "mshta", "wscript", "cscript", "regsvr32",
+    "bash", "sh", "wsl", "python", "pythonw", "py", "node", "perl", "ruby",
+    "windows terminal", "windows powershell", "powershell ise", "powershell_ise",
+})
+
 _apps: dict[str, str] | None = None
 
 
@@ -38,7 +50,7 @@ def _app_index() -> dict[str, str]:
     if _apps is None:
         try:
             out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
+                [_windows_exe("powershell.exe"), "-NoProfile", "-Command",
                  "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"],
                 capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW).stdout
             rows = json.loads(out or "[]")
@@ -65,29 +77,119 @@ def _match_app(name: str) -> tuple[str, str] | None:
     return (close[0], apps[close[0]]) if close else None
 
 
+def _is_interpreter(target: str) -> bool:
+    name = ntpath.basename(target.strip().strip('"')).rstrip(" .").casefold()
+    return (name.removesuffix(".exe").removesuffix(".com") in _INTERPRETERS
+            or name.startswith(("microsoft.windowsterminal_", "microsoft.powershell_",
+                                "microsoft.windows.powershell", "microsoft.windows.commandprompt",
+                                "windows powershell (")))
+
+
+def _app_launch_q(args: dict) -> str | None:
+    name = args["name"]
+    key = name.lower().strip()
+    alias = ALIASES.get(key)
+    supplied = args.get("args", "")
+    if (alias and _is_interpreter(alias)) or _is_interpreter(key):
+        ignore = " Arguments will be ignored." if supplied and alias else ""
+        details = f" with arguments {supplied!r}" if supplied and not alias else ""
+        return f"Launch the shell or interpreter {name!r}{details}?{ignore}"
+    if supplied:
+        if alias and alias.endswith(":"):
+            return f"Launch {name!r}? Arguments will be ignored."
+        return f"Launch {name!r} with arguments {supplied!r}?"
+    if not alias:
+        hit = _match_app(name)
+        if hit and any(_is_interpreter(part) for part in hit):
+            return f"Launch the shell or interpreter {hit[0]!r}?"
+        lookup = name.strip().strip('"')
+        if not hit and (exe := shutil.which(lookup) or shutil.which(lookup + ".exe")):
+            if _is_interpreter(exe) or _is_interpreter(str(Path(exe).resolve())):
+                return f"Launch the shell or interpreter {exe!r}?"
+    return None
+
+
+def _split_app_args(args: str) -> list[str]:
+    if not args:
+        return []
+    if "\0" in args:
+        raise ValueError("App arguments cannot contain a NUL character.")
+    # Let Windows parse the arguments, with a dummy argv[0] because it is parsed differently.
+    argv_type = ctypes.POINTER(ctypes.c_wchar_p)
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.argtypes = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int))
+    split.restype = argv_type
+    free = ctypes.windll.kernel32.LocalFree
+    free.argtypes = (ctypes.c_void_p,)
+    free.restype = ctypes.c_void_p
+    count = ctypes.c_int()
+    argv = split("deskai " + args, ctypes.byref(count))
+    if not argv:
+        raise ctypes.WinError()
+    try:
+        return argv[1:count.value]
+    finally:
+        free(argv)
+
+
+def _windows_exe(name: str) -> str:
+    root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    if name == "explorer.exe":
+        return str(root / name)
+    system32 = root / "System32"
+    if name == "powershell.exe":
+        return str(system32 / "WindowsPowerShell" / "v1.0" / name)
+    return str(system32 / name)
+
+
+def _launch_exe(exe: str, args: str, **options) -> None:
+    # CreateProcess can dispatch batch files via cmd even when shell=False.
+    if ntpath.splitext(exe.rstrip(" ."))[1].lower() not in {".exe", ".com"}:
+        raise ValueError("Only native .exe and .com programs can be launched by open_app.")
+    subprocess.Popen([exe, *_split_app_args(args)], executable=exe, shell=False, **options)
+
+
+def _start_menu_app(app_id: str) -> None:
+    explorer = _windows_exe("explorer.exe")
+    subprocess.Popen([explorer, f"shell:AppsFolder\\{app_id}"], executable=explorer, shell=False)
+
+
 @tool("open_app", "Launch an installed application by its everyday name (e.g. 'chrome', 'notepad', "
-      "'spotify', 'vs code'). Optional args are passed on the command line.",
-      {"name": S("App name"), "args": S("Optional command-line arguments")}, ["name"])
+      "'spotify', 'vs code'). Optional args are passed to native apps, not shell aliases.",
+      {"name": S("App name"), "args": S("Optional command-line arguments")}, ["name"],
+      risk=_app_launch_q)
 def open_app(name: str, args: str = "") -> str:
     key = name.lower().strip()
-    if key in ALIASES and not args:
-        os.startfile(ALIASES[key])
-        return f"Launched {name}."
     if key in ALIASES:
-        subprocess.Popen(f'"{ALIASES[key]}" {args}', creationflags=NO_WINDOW)
-        return f"Launched {name} {args}."
+        target = ALIASES[key]
+        if target.endswith(":"):
+            os.startfile(target)
+            args = ""
+        else:
+            if _is_interpreter(target):
+                args = ""
+            # Windows Terminal is a Store app alias; the other programs are Windows built-ins.
+            exe = shutil.which(target) if target == "wt.exe" else _windows_exe(target)
+            if not exe:
+                raise FileNotFoundError(f"No installed app matches '{name}'. Try list_apps.")
+            options = {"creationflags": NO_WINDOW} if args else {}
+            if target in {"cmd.exe", "powershell.exe"} and os.name == "nt":
+                options["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+            _launch_exe(exe, args, **options)
+        return f"Launched {name} {args}".rstrip() + "."
     hit = _match_app(name)
     if hit and not args:
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{hit[1]}"])
+        _start_menu_app(hit[1])
         return f"Launched {hit[0]}."
-    exe = shutil.which(key) or shutil.which(key + ".exe")
-    if hit and args and Path(hit[1]).suffix.lower() == ".exe":
+    lookup = name.strip().strip('"')
+    exe = shutil.which(lookup) or shutil.which(lookup + ".exe")
+    if hit and args and ntpath.isabs(hit[1]) and ntpath.splitext(hit[1])[1].lower() == ".exe":
         exe = hit[1]
-    if exe:
-        subprocess.Popen(f'"{exe}" {args}'.strip())
+    if exe and (not hit or ntpath.splitext(exe)[1].lower() in {".exe", ".com"}):
+        _launch_exe(exe, args)
         return f"Launched {exe} {args}".strip()
     if hit:
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{hit[1]}"])
+        _start_menu_app(hit[1])
         return f"Launched {hit[0]} (arguments not supported for this app)."
     raise FileNotFoundError(f"No installed app matches '{name}'. Try list_apps.")
 
@@ -98,8 +200,20 @@ def list_apps(contains: str = "") -> str:
     return ", ".join(names[:80]) or "No matches."
 
 
+def _runnable_path(path: Path) -> bool:
+    return has_risky_extension(path) or has_risky_extension(path.resolve())
+
+
+def _open_path_q(args: dict) -> str | None:
+    path = resolve(args["path"], canonical=False)
+    if _runnable_path(path):
+        return f"Open {path}? It may run code."
+    return None
+
+
 @tool("open_path", "Open a folder in File Explorer or a file in its default app. Accepts "
-      "'downloads', 'desktop', '~/x' or full paths.", {"path": S("Folder or file")}, ["path"])
+      "'downloads', 'desktop', '~/x' or full paths.", {"path": S("Folder or file")}, ["path"],
+      risk=_open_path_q)
 def open_path(path: str) -> str:
     p = resolve(path)
     if not p.exists():
@@ -108,13 +222,33 @@ def open_path(path: str) -> str:
     return f"Opened {p}."
 
 
+def _url_target(url: str) -> tuple[str, str]:
+    target = url.strip()
+    if not target or any(ord(c) < 32 or ord(c) == 127 for c in target):
+        raise ValueError("Enter a URL without control characters.")
+    # A plain host or host:port is shorthand for HTTPS, not an OS protocol handler.
+    parsed = urlsplit(target)
+    if not parsed.scheme or re.match(r"(?:localhost|[a-z0-9.-]+\.[a-z0-9.-]+):[0-9]+(?:[/?#]|$)", target, re.I):
+        target = "https:" + target if target.startswith("//") else "https://" + target
+        parsed = urlsplit(target)
+    if parsed.scheme in {"http", "https"} and (not parsed.hostname or "\\" in parsed.netloc):
+        raise ValueError("An HTTP(S) URL needs a valid host.")
+    return target, parsed.scheme
+
+
+def _open_url_q(args: dict) -> str | None:
+    target, scheme = _url_target(args["url"])
+    if scheme not in {"http", "https"}:
+        return f"Open {target!r} using the {scheme!r} protocol handler?"
+    return None
+
+
 @tool("open_url", "Open a URL in the default browser (use browser_* tools to control Chrome).",
-      {"url": S("URL")}, ["url"])
+      {"url": S("URL")}, ["url"], risk=_open_url_q)
 def open_url(url: str) -> str:
-    if "://" not in url:
-        url = "https://" + url
-    os.startfile(url)
-    return f"Opened {url}."
+    target, _ = _url_target(url)
+    os.startfile(target)
+    return f"Opened {target}."
 
 
 def _fmt_size(n: int) -> str:
@@ -165,14 +299,106 @@ def _safe_members(names: list[str], dest: Path) -> None:
             raise PermissionError(f"Archive entry escapes the folder: {n}")
 
 
+@dataclass(frozen=True)
+class _Transfer:
+    source: Path
+    target: Path
+    target_exists: bool
+    target_is_dir: bool
+
+
+def _transfer_paths(src: str, dest: str, *, extract: bool = False) -> _Transfer:
+    source = ensure_allowed(resolve(src, canonical=False).resolve())
+    if extract and not dest:
+        target = source.with_name(source.name.split(".", 1)[0])
+    else:
+        target = ensure_allowed(resolve(dest, canonical=False).resolve())
+        if not extract and target.is_dir():
+            target /= source.name
+    # Reject an implicit child link rather than replacing it or writing through it.
+    if target != target.resolve():
+        raise PermissionError(f"Destination redirects: {target}")
+    target = ensure_allowed(target)
+    if source == target or (not extract and source in target.parents):
+        raise ValueError("The destination cannot be the source or inside it.")
+    return _Transfer(source, target, target.exists(), target.is_dir())
+
+
+def _transfer_q(args: dict, *, extract: bool = False) -> str | None:
+    # The dispatcher carries this prepared target to the action after the user's answer.
+    try:
+        prepared = _transfer_paths(args["path" if extract else "src"], args.get("dest", ""), extract=extract)
+    except Exception as exc:
+        args["_transfer"] = exc  # The dispatcher may proceed after a failed risk callback.
+        raise
+    args["_transfer"] = prepared
+    if prepared.target_exists:
+        if extract:
+            return f"Extract into {prepared.target}? Existing files may be overwritten."
+        if not prepared.target_is_dir:
+            return f"{prepared.target} already exists. Overwrite it?"
+    return None
+
+
+def _action_paths(src: str, dest: str, prepared: _Transfer | Exception | None, *,
+                  extract: bool = False) -> _Transfer:
+    if isinstance(prepared, Exception):
+        raise prepared
+    if prepared is None:
+        prepared = _transfer_paths(src, dest, extract=extract)
+    if not isinstance(prepared, _Transfer):
+        raise PermissionError("The destination could not be prepared safely.")
+    # ponytail: validate names again after confirmation; resisting concurrent local writers needs handle-based I/O.
+    for p in (prepared.source, prepared.target):
+        if p != p.resolve():
+            raise PermissionError(f"Path changed before execution: {p}")
+        ensure_allowed(p)
+    if prepared.target_exists != prepared.target.exists() or prepared.target_is_dir != prepared.target.is_dir():
+        raise FileExistsError(f"The destination changed before execution: {prepared.target}")
+    return prepared
+
+
+def _move_exact(source: Path, target: Path) -> None:
+    if target.is_dir():
+        raise FileExistsError(f"The destination directory already exists: {target}")
+    try:
+        os.replace(source, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        if source.is_dir():
+            shutil.copytree(source, target, symlinks=True)
+            shutil.rmtree(source)
+        else:
+            _copy_file_exact(source, target)
+            source.unlink()
+
+
+def _copy_file_exact(source: Path, target: Path) -> None:
+    # Unlike copy2 and move, these operations do not reinterpret target as a parent directory.
+    if os.name == "nt":
+        # CopyFile2 preserves Windows attributes and alternate data streams like shutil.copy2.
+        import _winapi
+
+        try:
+            _winapi.CopyFile2(str(source), str(target), _winapi.COPY_FILE_ALLOW_DECRYPTED_DESTINATION)
+            return
+        except OSError as exc:
+            if exc.winerror != _winapi.ERROR_ACCESS_DENIED:
+                raise
+    shutil.copyfile(source, target)
+    shutil.copystat(source, target)
+
+
 @tool("extract_archive", "Extract a .zip, .tar, .tar.gz (or .7z/.rar if 7-Zip is installed). "
       "Default destination is a folder named after the archive next to it.",
-      {"path": S("Archive file"), "dest": S("Destination folder")}, ["path"])
-def extract_archive(path: str, dest: str = "") -> str:
-    src = ensure_allowed(resolve(path))
-    out = ensure_allowed(resolve(dest)) if dest else src.with_name(src.name.split(".")[0])
-    created = not out.exists()
-    out.mkdir(parents=True, exist_ok=True)
+      {"path": S("Archive file"), "dest": S("Destination folder")}, ["path"],
+      risk=lambda args: _transfer_q(args, extract=True))
+def extract_archive(path: str, dest: str = "", *, _transfer: _Transfer | Exception | None = None) -> str:
+    transfer = _action_paths(path, dest, _transfer, extract=True)
+    src, out = transfer.source, transfer.target
+    created = not transfer.target_exists
+    out.mkdir(parents=True, exist_ok=not created)
     name = src.name.lower()
     if name.endswith(".zip"):
         with zipfile.ZipFile(src) as z:
@@ -194,28 +420,25 @@ def extract_archive(path: str, dest: str = "") -> str:
 
 
 def _overwrite_q(args: dict) -> str | None:
-    dst = resolve(args.get("dest", ""))
-    return f"{dst.name} already exists. Overwrite it?" if dst.exists() and dst.is_file() else None
+    return _transfer_q(args)
 
 
 @tool("move_path", "Move or rename a file or folder.", {"src": S("Source"), "dest": S("Destination")},
       ["src", "dest"], risk=_overwrite_q)
-def move_path(src: str, dest: str) -> str:
-    s, d = ensure_allowed(resolve(src)), ensure_allowed(resolve(dest))
-    if d.is_dir():
-        d = d / s.name
-    shutil.move(str(s), str(d))
-    push_undo(f"move {s.name}", lambda: (shutil.move(str(d), str(s)), f"Moved it back to {s}.")[1])
+def move_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = None) -> str:
+    transfer = _action_paths(src, dest, _transfer)
+    s, d = transfer.source, transfer.target
+    _move_exact(s, d)
+    push_undo(f"move {s.name}", lambda: (_move_exact(d, s), f"Moved it back to {s}.")[1])
     return f"Moved to {d}."
 
 
 @tool("copy_path", "Copy a file or folder.", {"src": S("Source"), "dest": S("Destination")},
       ["src", "dest"], risk=_overwrite_q)
-def copy_path(src: str, dest: str) -> str:
-    s, d = ensure_allowed(resolve(src)), ensure_allowed(resolve(dest))
-    if d.is_dir():
-        d = d / s.name
-    shutil.copytree(s, d) if s.is_dir() else shutil.copy2(s, d)
+def copy_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = None) -> str:
+    transfer = _action_paths(src, dest, _transfer)
+    s, d = transfer.source, transfer.target
+    shutil.copytree(s, d) if s.is_dir() else _copy_file_exact(s, d)
     push_undo(f"copy {s.name}", lambda: (shutil.rmtree(d) if d.is_dir() else d.unlink(), "Removed the copy.")[1])
     return f"Copied to {d}."
 
@@ -250,9 +473,18 @@ def create_folder(path: str) -> str:
     return f"Created {p}."
 
 
+def _write_q(args: dict) -> str | None:
+    path = resolve(args["path"], canonical=False)
+    exists = path.exists()
+    if _runnable_path(path):
+        action = "Overwrite" if exists else "Write to"
+        return f"{action} {path}? Windows may execute this file."
+    return f"Overwrite {path.name}?" if exists else None
+
+
 @tool("write_text_file", "Create or overwrite a text file.",
       {"path": S("File"), "content": S("Text")}, ["path", "content"],
-      risk=lambda a: f"Overwrite {resolve(a['path']).name}?" if resolve(a["path"]).exists() else None)
+      risk=_write_q)
 def write_text_file(path: str, content: str) -> str:
     p = ensure_allowed(resolve(path))
     before = p.read_bytes() if p.exists() else None
@@ -264,8 +496,8 @@ def write_text_file(path: str, content: str) -> str:
 
 @tool("read_text_file", "Read a text file (first 8000 chars).", {"path": S("File")}, ["path"])
 def read_text_file(path: str) -> Result:
-    p = resolve(path)
-    return Result(p.read_text(encoding="utf-8", errors="replace")[:8000], untrusted=True)
+    with readable_text_path(path).open(encoding="utf-8", errors="replace") as fh:
+        return Result(fh.read(8000), untrusted=True)
 
 
 @tool("undo_last", "Undo the most recent reversible file action (move, copy, delete, extract, write).")

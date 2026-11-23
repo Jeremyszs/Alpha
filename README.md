@@ -41,6 +41,8 @@ The first runs the agent alone with mic and hotkeys. The second lets you type co
 
 Risky actions (delete, overwrite, shell commands, "buy"/"send"/"submit" clicks, MCP tools you haven't marked safe) ask first. Answer "yes" or "no" out loud; silence means no.
 
+Treat model output as untrusted: review what Deskai is about to do before approving it. Confirmations and file restrictions reduce risk; they are not a sandbox.
+
 ## How it works
 
 ```
@@ -51,7 +53,7 @@ hotkey/wake word → faster-whisper → brain.think() → tool executor → Pipe
 - Speech in and out are local by default (Whisper on the GPU, Piper). Set `DESKAI_STT_*` or `DESKAI_TTS_*` in `.env` to use any OpenAI-compatible cloud transcription or voice endpoint instead; if it fails, Deskai drops back to the local engine on its own.
 - `agent/src/deskai/brain.py` is the only file that knows about the model provider. Native tool calling, or JSON actions parsed from text (`DESKAI_TOOL_MODE=json`).
 - Control ladder, cheapest first: direct tools (`tools/system.py`, `tools/browser.py`) → keyboard (`tools/desktop.py`) → UI Automation (`tools/uia.py`) → vision (`tools/vision.py`).
-- Chrome: Deskai works in the Chrome you already have open, through the Deskai Bridge extension in `extension/` (chrome://extensions → Developer mode → Load unpacked). Without it, it still uses your open Chrome by keyboard. It never starts a separate Chrome.
+- Chrome: in `chrome://extensions`, turn on Developer mode and load `extension/`. When Deskai runs, it registers a per-user Chrome Native Messaging host (`com.deskai.bridge`) pinned to the extension's fixed ID and automatically exchanges a local HMAC secret — no manual pairing or per-tab icon click is required. Deskai still asks before clicking, typing, or closing a tab through the bridge. Without the extension loaded, browser tools can open a URL in the default browser but cannot act in existing tabs.
 - App guides: `agent/adapters/<app>.md`, one per app (shortcuts, quirks). The agent can write new ones.
 - Skills: `agent/skills/<name>.json`, tool-call macros the agent saves after solving something the slow way. Each step still goes through the confirmation checks.
 - MCP: copy `mcp.example.json` to `mcp.json` to add existing MCP servers as tools.

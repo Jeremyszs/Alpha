@@ -108,7 +108,7 @@ const PAGES: Page[] = [
     groups: [
       { title: "Folders it can change", note: "Moving, deleting, extracting and writing files only works inside these folders. Deleted files go to Deskai's trash and can be undone. Leave empty for Desktop, Documents, Downloads, Pictures, Music and Videos.", fields: [{ kind: "custom", id: "folders" }] },
       { title: "Always asks first", note: "Deleting, overwriting, sending, buying and running shell commands always wait for your spoken “yes”, whatever the model says. Text on web pages and in files is treated as data, never as instructions.", fields: [] },
-      { title: "Chrome", note: "With the extension, Deskai opens, reads and clicks in the Chrome you already have open. Without it, Deskai can still type in Chrome's address bar and switch tabs, but can't read pages.", fields: [{ kind: "custom", id: "extension" }] },
+      { title: "Chrome", note: "Load the Deskai extension folder in chrome://extensions (Developer mode). Deskai pairs and connects automatically via Chrome Native Messaging, and still asks before clicking, typing, or closing a tab.", fields: [{ kind: "custom", id: "extension" }] },
     ],
   },
   {
@@ -237,16 +237,9 @@ function customHtml(id: string): string {
         <button class="btn btn-small" type="button" data-action="add-folder">Add Folder</button></div>`;
   }
   if (id === "extension") {
-    const state = extension === null ? "" : extension
-      ? '<span class="mic-state" data-state="live">Connected</span>'
-      : '<span class="mic-state" data-state="silent">Not added</span>';
-    const steps = extension ? "" : `<ol class="steps">
-        <li>In Chrome, open <code>chrome://extensions</code> and turn on <b>Developer mode</b> (top right).</li>
-        <li>Click <b>Load unpacked</b> and choose the <b>extension</b> folder inside Deskai.</li>
-        <li>This line turns to Connected within a few seconds.</li></ol>`;
-    return `<div class="row">${labelHtml("Deskai Bridge extension", extension ? "Working in your open Chrome" : "Lets Deskai work inside your open Chrome")}
-        <div class="row-control">${state}<button class="btn btn-small" type="button" data-open="extension">Show Folder</button></div></div>
-      ${steps ? `<div class="row stack">${steps}</div>` : ""}`;
+    return `<div class="row">${labelHtml("Deskai Bridge extension")}
+        <div class="row-control"><span id="bridge-state" class="mic-state" data-state="${extension ? "live" : "silent"}">${extension ? "Connected" : "Not connected"}</span>
+          <button class="btn btn-small" type="button" data-open="extension">Show Folder</button></div></div>`;
   }
   if (id === "folderlinks") {
     return [["data", "Logs and data", "Log file, Chrome profile, trash"], ["skills", "Skills and app guides", "What the assistant has learned"], ["env", "Settings file", "The .env this window edits"]]
@@ -414,7 +407,11 @@ async function connect() {
       if (current === "listening") render();
     } else if (msg.type === "extension") {
       extension = !!msg.connected;
-      if (current === "privacy") render();
+      const badge = document.getElementById("bridge-state");
+      if (badge) {
+        badge.dataset.state = extension ? "live" : "silent";
+        badge.textContent = extension ? "Connected" : "Not connected";
+      }
     } else if (msg.type === "probe_result") {
       probe = msg.results;
       if (current === "model") render();
