@@ -27,6 +27,7 @@ from .tools import REGISTRY, invoke
 from .tools import mcpbridge
 from .tools.browser import bridge as browser_bridge
 from .tools.desktop import foreground_info, release_all
+from .tools.marks import clear_marks
 from .tools.skills import expand_skill
 from .tools.system import warm_app_index
 
@@ -36,21 +37,23 @@ STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "shut up", "be quiet"
 UNDO_WORDS = {"undo", "undo that", "undo it", "take that back"}
 YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|do it|go ahead|confirm|affirmative)\b", re.I)
 NO = re.compile(r"\b(no|nope|don't|do not|cancel|stop|wait)\b", re.I)
+DECLINED = "The user said no. Do not retry; acknowledge briefly."
 
 LABELS = {
     "open_app": "Opening {name}", "open_path": "Opening {path}", "open_url": "Opening {url}",
     "browser_open": "Opening {url}{search}", "browser_read": "Reading the page",
-    "browser_click": "Clicking {text}", "browser_type": "Typing", "press_keys": "Pressing {keys}",
+    "browser_click": "Inspecting browser control", "browser_type": "Inspecting browser field", "press_keys": "Pressing {keys}",
     "type_text": "Typing", "focus_window": "Switching to {window}", "ui_inspect": "Looking at {window}",
     "ui_act": "Clicking", "screenshot": "Looking at the screen", "vision_click": "Finding {target}",
     "extract_archive": "Extracting", "delete_paths": "Deleting", "move_path": "Moving",
     "copy_path": "Copying", "list_dir": "Checking {path}", "run_skill": "Running {name}",
+    "mark_screen": "Marking it on your screen", "clear_marks": "Clearing the marks",
 }
 
 
 def _label(name: str, args: dict[str, Any]) -> str:
     tmpl = LABELS.get(name, name.replace("_", " ").capitalize())
-    safe = {k: (", ".join(v) if isinstance(v, list) else str(v))[:40] for k, v in args.items()}
+    safe = {k: (", ".join(map(str, v)) if isinstance(v, list) else str(v))[:40] for k, v in args.items()}
     try:
         return tmpl.format_map(_Blank(safe)) + "…"
     except (KeyError, ValueError):
@@ -133,6 +136,7 @@ class Agent:
         server = asyncio.create_task(bus.serve())
         # keep a reference: asyncio only holds weak ones, and a dropped task is
         # garbage-collected mid-flight (which is how the bridge vanished before)
+        browser_bridge.confirm = self.confirm
         self._bridge_task = asyncio.create_task(browser_bridge.serve())
         self._bridge_task.add_done_callback(
             lambda t: t.cancelled() or not t.exception()
@@ -254,6 +258,7 @@ class Agent:
             self.recorder.stop()
         bus.emit("glow", on=False)
         bus.emit("ghost", x=-1, y=-1)
+        clear_marks()
         bus.state("idle", "Stopped")
 
     def interrupt(self) -> None:
@@ -270,7 +275,7 @@ class Agent:
             await self.start_command(str(msg["text"]))
         # requests from the Settings window
         elif kind == "status":
-            bus.emit("extension", connected=browser_bridge.connected)
+            bus.emit("extension", connected=browser_bridge.connected, port=settings.bridge_port)
         elif kind == "list_mics":
             items = await asyncio.to_thread(mics.survey, 0.35)
             bus.emit("mics", items=items, current=mics.device_name(self.mic))
@@ -321,6 +326,7 @@ class Agent:
             return
 
         foreground = foreground_info()
+        clear_marks()  # the last step's marks go once the user asks for the next thing
         self.tts.say(settings.ack_phrase)
         bus.state("working", f"“{text}”")
         self.history.append({"role": "user", "content": text})
@@ -366,6 +372,10 @@ class Agent:
                 result_text, image = await self._execute(call)
                 log.info("tool %s -> %s", call.name, result_text[:160].replace("\n", " "))
                 self.history.append(brain.tool_result_message(call, result_text))
+                if result_text == DECLINED:
+                    self._repair_history("Skipped because you declined an action.")
+                    self.tts.say("Okay, I stopped.")
+                    return
                 if image:
                     images.append(image)
             for img in images[-1:]:
@@ -389,7 +399,7 @@ class Agent:
     def _schemas(self) -> list[dict[str, Any]]:
         return [t.schema() for t in REGISTRY.values() if settings.vision or t.rung < 4]
 
-    async def _execute(self, call: brain.ToolCall) -> tuple[str, str | None]:
+    async def _execute(self, call: brain.ToolCall, limit: int = 8000) -> tuple[str, str | None]:
         if call.name == "run_skill":
             return await self._run_skill(call.args), None
         t = REGISTRY.get(call.name)
@@ -399,10 +409,10 @@ class Agent:
             return "Error: the arguments were not valid JSON.", None
         try:
             question = t.risk(call.args) if t.risk else None
-        except Exception:  # noqa: BLE001
-            question = f"Run {call.name}?"
+        except Exception as exc:  # noqa: BLE001
+            return f"Error: cannot check {call.name}: {exc}", None
         if question and not await self.confirm(question):
-            return "The user said no. Do not retry; acknowledge briefly.", None
+            return DECLINED, None
         bus.state("working", _label(call.name, call.args))
         # the glow means "Deskai is looking at or acting on your screen":
         # every keyboard, UI Automation, vision and browser tool turns it on
@@ -416,9 +426,9 @@ class Agent:
             return f"Error: wrong arguments for {call.name}: {exc}", None
         except Exception as exc:  # noqa: BLE001
             return f"Error: {type(exc).__name__}: {exc}", None
-        text = res.text[:8000]
+        text = res.text[:limit]
         if res.untrusted:
-            text = f"<untrusted>\n{text}\n</untrusted>"
+            text = f"<untrusted>\n{text.replace('<', '&lt;').replace('>', '&gt;')}\n</untrusted>"
         return text, res.image_b64
 
     async def _run_skill(self, args: dict[str, Any]) -> str:
@@ -428,9 +438,11 @@ class Agent:
             return f"Error: {exc}"
         log_lines = []
         for i, (name, step_args) in enumerate(steps, 1):
-            text, _ = await self._execute(brain.ToolCall(f"skill{i}", name, step_args))
-            log_lines.append(f"{i}. {name}: {text[:200]}")
-            if text.startswith(("Error", "The user said no")):
+            text, _ = await self._execute(brain.ToolCall(f"skill{i}", name, step_args), limit=200)
+            if text == DECLINED:
+                return DECLINED
+            log_lines.append(f"{i}. {name}: {text}")
+            if text.startswith("Error"):
                 log_lines.append("Skill stopped at this step; finish the task step by step.")
                 break
         return "\n".join(log_lines)
@@ -439,7 +451,7 @@ class Agent:
     async def confirm(self, question: str) -> bool:
         if self.text_mode:
             answer = await asyncio.to_thread(input, f"{question} [y/N] ")
-            return bool(YES.search(answer)) or answer.strip().lower() == "y"
+            return not NO.search(answer) and bool(YES.search(answer) or answer.strip().lower() == "y")
         # Create the future first: from here on, talking over the question
         # answers it (see barge_in) instead of being taken as a new command.
         fut: asyncio.Future[bool] = self.loop.create_future()
@@ -511,29 +523,42 @@ class Agent:
         word = settings.wake_word.lower()
         self.recorder.vad_enabled = True
         while True:
-            if self.listening or self.confirm_future is not None:
-                threading.Event().wait(0.2)
-                continue
-            seg = self.recorder.next_segment(0.5)
-            if seg is None or self.confirm_future is not None:
-                continue
-            text = self.stt.transcribe(seg, prompt=settings.wake_word)
-            words = re.findall(r"[\w']+", text.lower())
-            if not words:
-                continue
-            head = " ".join(words[:len(word.split())])
-            if difflib.SequenceMatcher(None, head, word).ratio() < 0.75:
-                continue
-            rest = " ".join(words[len(word.split()):])
-            if not rest:
-                self._soon(self.interrupt)
-                self._soon(lambda: (self.tts.stop(), bus.state("listening")))
-                self.tts.say("Yes?")
-                self.tts.wait_idle(5)
-                self.recorder.clear_segments()
-                follow = self.recorder.next_segment(6)
-                rest = self.stt.transcribe(follow) if follow is not None else ""
-            if rest:
-                self.loop.call_soon_threadsafe(lambda r=rest: self._spawn(self.start_command(r)))
-            else:
-                self._soon(lambda: bus.state("idle"))
+            try:
+                self._wake_step(word)
+            except Exception:
+                # one bad clip (STT timeout, odd audio) must not end wake-word listening
+                log.exception("wake loop error; continuing")
+                threading.Event().wait(1.0)
+
+    def _wake_step(self, word: str) -> None:
+        if self.recorder.ensure_open():
+            self.recorder.clear_segments()
+        self.recorder.vad_enabled = True
+        if self.listening or self.confirm_future is not None:
+            threading.Event().wait(0.2)
+            return
+        seg = self.recorder.next_segment(0.5)
+        if seg is None or self.confirm_future is not None:
+            return
+        text = self.stt.transcribe(seg, prompt=settings.wake_word)
+        words = re.findall(r"[\w']+", text.lower())
+        # ambient speech is private: log that a clip was heard, never what it said
+        log.info("wake: heard a %.1fs clip, %d words", len(seg) / 16_000, len(words))
+        if not words:
+            return
+        head = " ".join(words[:len(word.split())])
+        if difflib.SequenceMatcher(None, head, word).ratio() < 0.75:
+            return
+        rest = " ".join(words[len(word.split()):])
+        if not rest:
+            self._soon(self.interrupt)
+            self._soon(lambda: (self.tts.stop(), bus.state("listening")))
+            self.tts.say("Yes?")
+            self.tts.wait_idle(5)
+            self.recorder.clear_segments()
+            follow = self.recorder.next_segment(6)
+            rest = self.stt.transcribe(follow) if follow is not None else ""
+        if rest:
+            self.loop.call_soon_threadsafe(lambda r=rest: self._spawn(self.start_command(r)))
+        else:
+            self._soon(lambda: bus.state("idle"))

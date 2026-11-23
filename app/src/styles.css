@@ -449,6 +449,165 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   }
 }
 
+/* ---------- show me: rings, step badges, notes ---------- */
+
+.marks {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.spot {
+  --c: var(--blue);
+  --wash: rgb(10 132 255 / 0.1);
+  position: fixed;
+  border-radius: 12px;
+  background: var(--wash);
+  /* a colored stroke, a dark hairline so it reads over white and yellow apps,
+     and a real drop shadow so it sits above the window */
+  box-shadow:
+    inset 0 0 0 2.5px var(--c),
+    0 0 0 1px rgb(0 0 0 / 0.3),
+    0 8px 22px -6px rgb(0 0 0 / 0.4);
+  animation: spot-in var(--spring-time) var(--spring) var(--d, 0ms) both;
+}
+
+.spot[data-tone="problem"] {
+  --c: var(--orange);
+  --wash: rgb(255 159 10 / 0.1);
+}
+
+.spot[data-shape="dot"] {
+  border-radius: 50%;
+}
+
+/* the call for attention: two soft rings leave the mark and fade, then it rests */
+.spot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--c);
+  opacity: 0;
+  animation: spot-ping 1100ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--d, 0ms) + 380ms) 2;
+}
+
+.spot-badge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -45% -45%;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 13px;
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--label);
+  background: var(--island);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.14),
+    0 0 0 2px var(--c),
+    0 4px 10px -2px rgb(0 0 0 / 0.45);
+}
+
+.spot-badge svg {
+  width: 20px;
+  height: 20px;
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.spot-badge:has(svg) {
+  padding: 0;
+  background: var(--c);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.3),
+    0 4px 10px -2px rgb(0 0 0 / 0.45);
+}
+
+.spot-note {
+  position: fixed;
+  max-width: 300px;
+  padding: 7px 12px 8px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  line-height: 19px;
+  font-weight: 500;
+  letter-spacing: -0.006em;
+  text-wrap: pretty;
+  color: var(--label);
+  background: rgb(28 28 30 / 0.92);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.1),
+    0 10px 26px -8px rgb(0 0 0 / 0.5);
+  transform-origin: 20px 0;
+  animation: note-in var(--spring-time) var(--spring) var(--d, 0ms) both;
+}
+
+.spot-note[data-side="above"] {
+  transform-origin: 20px 100%;
+  --from-y: 6px;
+}
+
+/* the entrance animation holds opacity at 1, so leaving needs its own animation */
+.spot.out,
+.spot-note.out {
+  animation: spot-out 220ms var(--fade) forwards;
+}
+
+.spot.out::after {
+  animation: none;
+}
+
+@keyframes spot-out {
+  to {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+@keyframes spot-in {
+  from {
+    opacity: 0;
+    scale: 1.14;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes spot-ping {
+  from {
+    opacity: 0.9;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    scale: 1.22;
+  }
+}
+
+@keyframes note-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--from-y, -6px);
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+
 .ruler {
   position: fixed;
   left: -9999px;
@@ -466,6 +625,9 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   }
   .orb,
   .glow-band {
+    animation: none;
+  }
+  .spot::after {
     animation: none;
   }
   .ghost.on .ghost-fill,

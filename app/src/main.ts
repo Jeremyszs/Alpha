@@ -9,7 +9,11 @@ type Msg =
   | { type: "level"; value: number }
   | { type: "caption"; text: string }
   | { type: "ghost"; x: number; y: number }
-  | { type: "glow"; on: boolean };
+  | { type: "glow"; on: boolean }
+  | { type: "marks"; items: Mark[] }
+  | { type: "marks_remove"; ids: number[] };
+
+type Mark = { id?: number; x: number; y: number; w: number; h: number; label: string; note: string; tone: "point" | "problem" };
 
 const $ = <T extends Element>(id: string) => document.getElementById(id) as unknown as T;
 const pill = $<HTMLDivElement>("pill");
@@ -21,6 +25,7 @@ const caption = $<HTMLParagraphElement>("caption");
 const wave = $<HTMLCanvasElement>("wave");
 const glow = $<HTMLDivElement>("glow");
 const ghost = $<SVGSVGElement>("ghost");
+const marks = $<HTMLDivElement>("marks");
 
 // Dynamic Island motion: a slightly under-damped spring (damping 0.82, response 0.42 s).
 const spring = springEasing(0.82, 0.42);
@@ -148,6 +153,78 @@ function onGhost(x: number, y: number) {
   ghost.classList.add("on");
 }
 
+// ---------------------------------------------------------------- show me: marks
+
+// The agent takes marks down (clicked, scrolled, window moved, user moved on, 60 s);
+// this is only the backstop for when the agent goes quiet.
+const MARK_LIFE = 75_000;
+const RING_PAD = 6; // the ring sits just outside the control, never on its text
+const NOTE_GAP = 10;
+const EDGE = 12;
+const ALERT = '<svg viewBox="0 0 24 24"><path d="M12 7v6.2"/><circle cx="12" cy="16.6" r="1.35"/></svg>';
+let marksTimer = 0;
+
+function clearMarks() {
+  clearTimeout(marksTimer);
+  const old = [...marks.children];
+  old.forEach((el) => el.classList.add("out"));
+  window.setTimeout(() => old.forEach((el) => el.remove()), 240);
+}
+
+function removeMarks(ids: number[]) {
+  ids.forEach((id) => {
+    const parts = marks.querySelectorAll(`[data-id="${id}"]`);
+    parts.forEach((el) => el.classList.add("out"));
+    window.setTimeout(() => parts.forEach((el) => el.remove()), 240);
+  });
+}
+
+function onMarks(items: Mark[]) {
+  clearMarks();
+  if (!items.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  items.forEach((m, i) => {
+    const x = m.x / dpr - RING_PAD;
+    const y = m.y / dpr - RING_PAD;
+    const w = m.w / dpr + RING_PAD * 2;
+    const h = m.h / dpr + RING_PAD * 2;
+
+    const ring = document.createElement("div");
+    ring.className = "spot";
+    ring.dataset.tone = m.tone;
+    ring.dataset.id = String(m.id ?? i);
+    ring.dataset.shape = m.w <= 48 && m.h <= 48 ? "dot" : "box";
+    ring.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;--d:${i * 110}ms`;
+    if (m.label || m.tone === "problem") {
+      const badge = document.createElement("span");
+      badge.className = "spot-badge";
+      if (m.label) badge.textContent = m.label;
+      else badge.innerHTML = ALERT;
+      ring.append(badge);
+    }
+    marks.append(ring);
+
+    if (!m.note) return;
+    const note = document.createElement("p");
+    note.className = "spot-note";
+    note.dataset.tone = m.tone;
+    note.dataset.id = String(m.id ?? i);
+    note.textContent = m.note;
+    note.style.setProperty("--d", `${i * 110 + 80}ms`);
+    marks.append(note);
+    // Below the ring when it fits, above otherwise; always inside the screen.
+    const nw = note.offsetWidth;
+    const nh = note.offsetHeight;
+    const below = y + h + NOTE_GAP + nh <= window.innerHeight - EDGE;
+    const top = below ? y + h + NOTE_GAP : Math.max(EDGE, y - NOTE_GAP - nh);
+    const left = Math.min(Math.max(EDGE, x), window.innerWidth - nw - EDGE);
+    note.dataset.side = below ? "below" : "above";
+    note.style.left = `${left}px`;
+    note.style.top = `${top}px`;
+  });
+  marksTimer = window.setTimeout(clearMarks, MARK_LIFE);
+}
+
 function handle(msg: Msg) {
   switch (msg.type) {
     case "state":
@@ -160,6 +237,10 @@ function handle(msg: Msg) {
       return onGhost(msg.x, msg.y);
     case "glow":
       return glow.classList.toggle("on", msg.on);
+    case "marks":
+      return onMarks(msg.items ?? []);
+    case "marks_remove":
+      return removeMarks(msg.ids ?? []);
   }
 }
 
@@ -188,6 +269,7 @@ async function connect() {
     socket = null;
     glow.classList.remove("on");
     ghost.classList.remove("on");
+    clearMarks();
     setTimeout(connect, 1500);
   };
 }
@@ -200,6 +282,33 @@ async function bindShell() {
   await listen("panic-request", () => socket?.send(JSON.stringify({ type: "panic" })));
 }
 
+// A fake form drawn into the demo page so the marks have something to point at.
+function demoMarks() {
+  const dpr = devicePixelRatio;
+  let form = document.getElementById("demo-form");
+  if (!form) {
+    form = document.createElement("div");
+    form.id = "demo-form";
+    form.style.cssText =
+      "position:fixed;left:14%;top:30%;width:360px;color-scheme:light;padding:22px;border-radius:12px;background:#fff;color:#1d1d1f;font:14px system-ui;display:grid;gap:12px;box-shadow:0 12px 30px -10px rgb(0 0 0/.3)";
+    form.innerHTML =
+      '<b style="font-size:17px">Create account</b>' +
+      '<label>Name<input value="Jordan" style="display:block;width:100%;padding:7px;margin-top:4px"></label>' +
+      '<label>Email<input id="demo-email" style="display:block;width:100%;padding:7px;margin-top:4px"></label>' +
+      '<button id="demo-submit" style="justify-self:end;padding:8px 16px">Sign up</button>';
+    document.body.prepend(form);
+  }
+  const box = (id: string) => {
+    const r = document.getElementById(id)!.getBoundingClientRect();
+    return { x: r.left * dpr, y: r.top * dpr, w: r.width * dpr, h: r.height * dpr };
+  };
+  onState("speaking", "Your email is empty. Fill it in, then press Sign up.");
+  onMarks([
+    { ...box("demo-email"), label: "", note: "Email is empty", tone: "problem" },
+    { ...box("demo-submit"), label: "2", note: "Then press Sign up", tone: "point" },
+  ]);
+}
+
 // Outside Tauri (plain browser), play every state so the design can be reviewed.
 function demo() {
   const script: Array<[number, () => void]> = [
@@ -210,6 +319,8 @@ function demo() {
     [1300, () => onGhost(window.innerWidth * 0.62 * devicePixelRatio, window.innerHeight * 0.55 * devicePixelRatio)],
     [1400, () => (onGhost(-1, -1), onState("speaking", "Notepad is open with a fresh tab."), onCaption("Notepad is open with a fresh tab."))],
     [2200, () => (handle({ type: "glow", on: false }), onState("idle", ""))],
+    [1200, demoMarks],
+    [6000, () => (onMarks([]), onState("idle", ""))],
     [1600, () => onState("confirm", "Delete 3 files (report.pdf, notes.txt, old.zip)?")],
     [3200, () => onState("idle", "Stopped")],
     [2400, () => ((document.body.dataset.visibility = "covered"), onState("idle", ""))],

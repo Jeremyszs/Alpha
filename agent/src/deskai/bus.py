@@ -6,6 +6,8 @@ Agent -> UI messages (JSON):
   {"type": "caption", "text": str}           spoken reply, shown as a subtitle
   {"type": "ghost", "x": int, "y": int}      physical screen px of the next click; x=-1 hides it
   {"type": "glow", "on": bool}               agent is driving the machine
+  {"type": "marks", "items": [{x, y, w, h, label, note, tone}]}
+                                             rings drawn on screen, physical px; [] clears them
 
 UI -> agent messages:
   {"type": "panic"}                          stop everything
