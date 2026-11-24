@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import difflib
 import errno
+import fnmatch
 import json
 import ntpath
 import os
@@ -19,8 +20,17 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..config import TRASH_DIR
-from ..safety import ensure_allowed, has_risky_extension, pop_undo, push_undo, readable_text_path, resolve
+from ..config import TRASH_DIR, settings
+from ..safety import (
+    ensure_allowed,
+    has_risky_extension,
+    is_allowed,
+    is_private_part,
+    pop_undo,
+    push_undo,
+    readable_text_path,
+    resolve,
+)
 from .base import Result, S, tool
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
@@ -244,7 +254,7 @@ def _open_url_q(args: dict) -> str | None:
 
 
 @tool("open_url", "Open a URL in the default browser (use browser_* tools to control Chrome).",
-      {"url": S("URL")}, ["url"], risk=_open_url_q)
+      {"url": S("URL")}, ["url"], risk=_open_url_q, group="browser")
 def open_url(url: str) -> str:
     target, _ = _url_target(url)
     os.startfile(target)
@@ -261,7 +271,7 @@ def _fmt_size(n: int) -> str:
 
 @tool("list_dir", "List a folder, newest first. Use this to find 'that zip' or 'the latest file'.",
       {"path": S("Folder"), "pattern": S("Glob like *.zip"), "limit": S("Max entries", "integer")},
-      ["path"])
+      ["path"], group="files")
 def list_dir(path: str, pattern: str = "*", limit: int = 40) -> str:
     p = resolve(path)
     entries = sorted(p.glob(pattern), key=lambda e: e.stat().st_mtime, reverse=True)[:limit]
@@ -274,20 +284,107 @@ def list_dir(path: str, pattern: str = "*", limit: int = 40) -> str:
     return f"{p}\n" + ("\n".join(lines) or "(empty)")
 
 
-@tool("find_files", "Search for files by name under a folder (recursive).",
-      {"query": S("Part of the file name"), "folder": S("Where to search, default home")}, ["query"])
-def find_files(query: str, folder: str = "home") -> str:
-    root = resolve(folder)
-    hits: list[str] = []
-    q = query.lower()
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in {"node_modules", "AppData"}]
-        for f in filenames:
-            if q in f.lower():
-                hits.append(os.path.join(dirpath, f))
-                if len(hits) >= 30:
-                    return "\n".join(hits)
-    return "\n".join(hits) or "No files found."
+_SKIP_DIRS = frozenset({"node_modules", "appdata", "__pycache__", ".git"})
+
+
+def _has_private_component(p: Path) -> bool:
+    parts = p.parts[1:] if p.anchor else p.parts
+    return any(is_private_part(part) for part in parts)
+
+
+@tool("find_files", "Search for files by substring or glob inside approved folders, newest first.",
+      {"query": S("Part of the file name or glob like '*.pdf'"),
+       "folder": S("Folder to search (defaults to all approved folders; accepts 'downloads', 'desktop', etc.)"),
+       "modified_within_days": S("Only include files modified within the last N days", "integer"),
+       "limit": S("Max results (default 20, max 50)", "integer")},
+      ["query"], group="files")
+def find_files(
+    query: str,
+    folder: str = "",
+    modified_within_days: int | None = None,
+    limit: int = 20,
+) -> Result:
+    q = query.strip()
+    if not q:
+        raise ValueError("Search query cannot be empty.")
+    max_results = max(1, min(int(limit), 50))
+    cutoff = time.time() - max(0, int(modified_within_days)) * 86400 if modified_within_days is not None else None
+
+    if folder.strip():
+        raw = resolve(folder, canonical=False)
+        if _has_private_component(raw):
+            raise PermissionError("Searching sensitive locations is not allowed.")
+        root = ensure_allowed(raw.resolve(strict=True))
+        if _has_private_component(root):
+            raise PermissionError("Searching sensitive locations is not allowed.")
+        if not root.is_dir():
+            raise NotADirectoryError(f"{root} is not a folder.")
+        roots = [root]
+    else:
+        seen_roots: list[Path] = []
+        for candidate in settings.allowlist:
+            try:
+                resolved = candidate.resolve(strict=True)
+            except OSError:
+                continue
+            if resolved.is_dir() and not _has_private_component(resolved) and resolved not in seen_roots:
+                seen_roots.append(resolved)
+        roots = seen_roots
+
+    use_glob = any(ch in q for ch in "*?[")
+    q_low = q.lower()
+    hits: list[tuple[float, int, str]] = []
+    seen_files: set[str] = set()
+
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dp = Path(dirpath)
+            pruned: list[str] = []
+            for d in dirnames:
+                if d.startswith(".") or d.casefold() in _SKIP_DIRS or is_private_part(d):
+                    continue
+                sub = dp / d
+                if sub.is_symlink():
+                    continue
+                pruned.append(d)
+            dirnames[:] = pruned
+
+            for f in filenames:
+                if is_private_part(f):
+                    continue
+                f_low = f.lower()
+                if use_glob:
+                    if not fnmatch.fnmatch(f_low, q_low):
+                        continue
+                elif q_low not in f_low:
+                    continue
+                full = dp / f
+                if full.is_symlink():
+                    continue
+                try:
+                    resolved = full.resolve(strict=True)
+                except OSError:
+                    continue
+                if not is_allowed(resolved) or _has_private_component(resolved):
+                    continue
+                key = str(resolved).casefold()
+                if key in seen_files:
+                    continue
+                try:
+                    st = resolved.stat()
+                except OSError:
+                    continue
+                if cutoff is not None and st.st_mtime < cutoff:
+                    continue
+                seen_files.add(key)
+                hits.append((st.st_mtime, st.st_size, str(resolved)))
+
+    hits.sort(key=lambda item: item[0], reverse=True)
+    lines = [
+        f"{datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M')}  {_fmt_size(size):>7}  {path}"
+        for mtime, size, path in hits[:max_results]
+    ]
+    return Result("\n".join(lines) or "No matching files found.", untrusted=True)
 
 
 # -- file changes (allowlisted, undoable) ------------------------------------
@@ -393,7 +490,7 @@ def _copy_file_exact(source: Path, target: Path) -> None:
 @tool("extract_archive", "Extract a .zip, .tar, .tar.gz (or .7z/.rar if 7-Zip is installed). "
       "Default destination is a folder named after the archive next to it.",
       {"path": S("Archive file"), "dest": S("Destination folder")}, ["path"],
-      risk=lambda args: _transfer_q(args, extract=True))
+      risk=lambda args: _transfer_q(args, extract=True), group="files")
 def extract_archive(path: str, dest: str = "", *, _transfer: _Transfer | Exception | None = None) -> str:
     transfer = _action_paths(path, dest, _transfer, extract=True)
     src, out = transfer.source, transfer.target
@@ -424,7 +521,7 @@ def _overwrite_q(args: dict) -> str | None:
 
 
 @tool("move_path", "Move or rename a file or folder.", {"src": S("Source"), "dest": S("Destination")},
-      ["src", "dest"], risk=_overwrite_q)
+      ["src", "dest"], risk=_overwrite_q, group="files")
 def move_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = None) -> str:
     transfer = _action_paths(src, dest, _transfer)
     s, d = transfer.source, transfer.target
@@ -434,7 +531,7 @@ def move_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = 
 
 
 @tool("copy_path", "Copy a file or folder.", {"src": S("Source"), "dest": S("Destination")},
-      ["src", "dest"], risk=_overwrite_q)
+      ["src", "dest"], risk=_overwrite_q, group="files")
 def copy_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = None) -> str:
     transfer = _action_paths(src, dest, _transfer)
     s, d = transfer.source, transfer.target
@@ -446,7 +543,8 @@ def copy_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = 
 @tool("delete_paths", "Delete files or folders. They go to Deskai's trash and can be undone.",
       {"paths": S("Paths to delete", "array", items={"type": "string"})}, ["paths"],
       risk=lambda a: f"Delete {len(a['paths'])} item{'s' if len(a['paths']) != 1 else ''}"
-                     f" ({', '.join(Path(p).name for p in a['paths'][:3])})?")
+                     f" ({', '.join(Path(p).name for p in a['paths'][:3])})?",
+      group="files")
 def delete_paths(paths: list[str]) -> str:
     batch = TRASH_DIR / time.strftime("%Y%m%d-%H%M%S")
     moved: list[tuple[Path, Path]] = []
@@ -465,7 +563,7 @@ def delete_paths(paths: list[str]) -> str:
     return f"Deleted {len(moved)} item(s)."
 
 
-@tool("create_folder", "Create a folder.", {"path": S("Folder")}, ["path"])
+@tool("create_folder", "Create a folder.", {"path": S("Folder")}, ["path"], group="files")
 def create_folder(path: str) -> str:
     p = ensure_allowed(resolve(path))
     p.mkdir(parents=True, exist_ok=True)
@@ -484,7 +582,7 @@ def _write_q(args: dict) -> str | None:
 
 @tool("write_text_file", "Create or overwrite a text file.",
       {"path": S("File"), "content": S("Text")}, ["path", "content"],
-      risk=_write_q)
+      risk=_write_q, group="files")
 def write_text_file(path: str, content: str) -> str:
     p = ensure_allowed(resolve(path))
     before = p.read_bytes() if p.exists() else None
@@ -494,7 +592,7 @@ def write_text_file(path: str, content: str) -> str:
     return f"Wrote {len(content)} chars to {p}."
 
 
-@tool("read_text_file", "Read a text file (first 8000 chars).", {"path": S("File")}, ["path"])
+@tool("read_text_file", "Read a text file (first 8000 chars).", {"path": S("File")}, ["path"], group="files")
 def read_text_file(path: str) -> Result:
     with readable_text_path(path).open(encoding="utf-8", errors="replace") as fh:
         return Result(fh.read(8000), untrusted=True)
@@ -515,26 +613,46 @@ def run_powershell(command: str) -> Result:
     return Result(f"exit {proc.returncode}\n{out}", untrusted=True)
 
 
-@tool("get_clipboard", "Read the clipboard text.")
-def get_clipboard() -> Result:
+def _read_clipboard_text() -> str:
     import win32clipboard
+
     win32clipboard.OpenClipboard()
     try:
-        data = win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+        return str(win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT))
     except TypeError:
-        data = ""
+        return ""
     finally:
         win32clipboard.CloseClipboard()
-    return Result(str(data)[:8000], untrusted=True)
 
 
-@tool("set_clipboard", "Put text on the clipboard.", {"text": S("Text")}, ["text"])
-def set_clipboard(text: str) -> str:
+def _write_clipboard_text(text: str) -> None:
     import win32clipboard
+
     win32clipboard.OpenClipboard()
     try:
         win32clipboard.EmptyClipboard()
         win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
     finally:
         win32clipboard.CloseClipboard()
+
+
+@tool("clipboard_read", "Read the current text on the clipboard.", group="core")
+def clipboard_read() -> Result:
+    return Result(_read_clipboard_text()[:4000], untrusted=True)
+
+
+@tool("clipboard_write", "Put text on the clipboard. Saves previous text to undo when possible.",
+      {"text": S("Text to copy to the clipboard")}, ["text"], group="core")
+def clipboard_write(text: str) -> str:
+    previous: str | None = None
+    try:
+        previous = _read_clipboard_text()
+    except Exception:  # noqa: BLE001
+        previous = None
+    _write_clipboard_text(text)
+    if previous is not None:
+        push_undo(
+            "clipboard write",
+            lambda prev=previous: (_write_clipboard_text(prev), "Restored previous clipboard text.")[1],
+        )
     return "Copied to clipboard."

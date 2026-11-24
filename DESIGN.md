@@ -26,7 +26,11 @@ Show me marks: a rounded ring (radius 12, or a circle for a point) 6px outside t
 
 ## Settings (app/settings.html, app/src/settings.css, app/src/settings.ts)
 
-Follows system light/dark. Sidebar of tinted squircle icons (General gray, Model purple, Voice pink, Listening orange, Privacy blue, About graphite), grouped inset lists with hairline separators inset 14px, standard controls: text and secure fields, macOS switch (green), segmented control, popup select, slider. Edits gather in a floating save bar ("Revert", "Apply and Restart"); applying writes `.env` and restarts the agent. Test buttons (connection, voice, microphones) talk to the running agent and say they use the applied settings.
+Follows system light/dark. Sidebar of tinted squircle icons (General gray, Model purple, Voice pink, Listening orange, Privacy blue, Activity indigo, About graphite), grouped inset lists with hairline separators inset 14px, standard controls: text and secure fields, macOS switch (green), segmented control, popup select, slider. Edits gather in a floating save bar ("Revert", "Apply and Restart"); applying writes `.env` and restarts the agent. Test buttons (connection, voice, microphones) talk to the running agent and say they use the applied settings. Activity lists recent commands with expandable steps and one-click Undo.
+
+## Quick Command Bar (app/command.html, app/src/command.css, app/src/command.ts)
+
+A compact 520×64 Spotlight-style dark glass pill centered near the top-third of the primary monitor, opened from the tray menu or `Ctrl+Alt+Space`. Pressing `Enter` sends the typed command and hides immediately so focus returns to the user's app; `Esc` or blur dismisses it.
 
 Type: Inter Variable with optical sizing (`@fontsource-variable/inter/opsz.css`), the closest freely licensed face to SF Pro. Large titles 22px/700 at -0.022em; body 14px; secondary 12.5–13px.
 

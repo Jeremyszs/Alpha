@@ -7,71 +7,191 @@ use std::process::Child;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{Emitter, WebviewWindow};
-use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
+use tauri::{Emitter, PhysicalPosition, PhysicalSize, WebviewWindow};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
+};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNOACTIVATE, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_HOTKEY, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MonitorBounds {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub dpi: u32,
+    pub primary: bool,
+}
+
+const MONITORINFOF_PRIMARY: u32 = 1;
 
 fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
 
-fn monitor_rect(m: windows::Win32::Graphics::Gdi::HMONITOR) -> RECT {
+fn monitor_info(m: HMONITOR) -> MONITORINFO {
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(m, &mut info);
     }
-    info.rcMonitor
+    info
+}
+
+fn monitor_rect(m: HMONITOR) -> RECT {
+    monitor_info(m).rcMonitor
+}
+
+fn monitor_dpi(m: HMONITOR) -> u32 {
+    let mut x = 96u32;
+    let mut y = 96u32;
+    unsafe {
+        if GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x > 0 {
+            return x;
+        }
+    }
+    96
+}
+
+fn primary_handle() -> HMONITOR {
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
 fn primary_rect() -> RECT {
-    monitor_rect(unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) })
+    monitor_rect(primary_handle())
+}
+
+pub fn primary_bounds() -> MonitorBounds {
+    let hmon = primary_handle();
+    let r = monitor_rect(hmon);
+    MonitorBounds {
+        left: r.left,
+        top: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+        dpi: monitor_dpi(hmon),
+        primary: true,
+    }
+}
+
+pub fn list_monitors() -> Vec<MonitorBounds> {
+    unsafe extern "system" fn cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(data.0 as *mut Vec<MonitorBounds>);
+        let info = monitor_info(hmon);
+        let r = info.rcMonitor;
+        out.push(MonitorBounds {
+            left: r.left,
+            top: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+            dpi: monitor_dpi(hmon),
+            primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+        });
+        BOOL(1)
+    }
+
+    let mut monitors: Vec<MonitorBounds> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(cb),
+            LPARAM(&mut monitors as *mut Vec<MonitorBounds> as isize),
+        );
+    }
+    monitors.sort_by_key(|m| (!m.primary, m.left, m.top));
+    monitors
 }
 
 /// Never take focus, stay out of Alt+Tab, sit above everything, and cover the
-/// primary monitor. Tauri already made the window click-through.
-pub fn make_overlay(raw: isize) {
+/// given monitor bounds. Tauri already made the window click-through.
+pub fn make_overlay_bounds(raw: isize, b: MonitorBounds) {
     let h = hwnd(raw);
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         let add = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize;
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | add);
-        show(raw);
+    }
+    show_bounds(raw, b);
+}
+
+/// Fit both the Win32 HWND and Tauri/WebView2 controller to exact physical monitor
+/// pixels. Performs a two-pass move so crossing a DPI boundary (WM_DPICHANGED)
+/// never leaves the overlay shrunk or clipped.
+pub fn fit_overlay_window(window: &WebviewWindow, b: MonitorBounds) {
+    let target_w = b.width.max(1);
+    let target_h = (b.height - 1).max(1);
+    if let Ok(raw) = window.hwnd() {
+        make_overlay_bounds(raw.0 as isize, b);
+    }
+    // Sync Tauri + WebView2 controller bounds in exact physical pixels.
+    let _ = window.set_position(PhysicalPosition::new(b.left, b.top));
+    let _ = window.set_size(PhysicalSize::new(target_w as u32, target_h as u32));
+    // Re-assert Win32 physical bounds after any WM_DPICHANGED triggered by the move.
+    if let Ok(raw) = window.hwnd() {
+        show_bounds(raw.0 as isize, b);
+    }
+    let _ = window.emit("overlay-bounds-changed", b);
+}
+
+/// Returns true if a visible overlay HWND has drifted from its target monitor rect.
+pub fn needs_refit(raw: isize, b: MonitorBounds) -> bool {
+    let h = hwnd(raw);
+    unsafe {
+        if !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() {
+            return false;
+        }
+        let target_h = (b.height - 1).max(1);
+        r.left != b.left
+            || r.top != b.top
+            || (r.right - r.left) != b.width
+            || (r.bottom - r.top) != target_h
+    }
+}
+
+fn show_bounds(raw: isize, b: MonitorBounds) {
+    let h = hwnd(raw);
+    let target_w = b.width.max(1);
+    let target_h = (b.height - 1).max(1);
+    let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED;
+    unsafe {
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        // Pass 1: move onto the target monitor so Windows updates the window's DPI context.
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), b.left, b.top, target_w, target_h, flags);
+        // Pass 2: re-apply exact physical pixels after any WM_DPICHANGED scaling adjustment.
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), b.left, b.top, target_w, target_h, flags);
     }
 }
 
 fn show(raw: isize) {
-    let h = hwnd(raw);
-    let r = primary_rect();
-    unsafe {
-        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-        // One pixel short of the monitor so Windows never mistakes the overlay
-        // itself for a fullscreen app.
-        let _ = SetWindowPos(
-            h,
-            Some(HWND_TOPMOST),
-            r.left,
-            r.top,
-            r.right - r.left,
-            r.bottom - r.top - 1,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
+    show_bounds(raw, primary_bounds());
 }
 
 fn hide(raw: isize) {
@@ -179,4 +299,28 @@ pub fn kill_with_parent(child: &Child) {
         let _ = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()));
         // The job handle stays open for the life of the process on purpose.
     }
+}
+
+/// Listen for Ctrl+Alt+Space globally to toggle the Spotlight quick-command bar.
+pub fn watch_command_hotkey<F: Fn() + Send + 'static>(on_trigger: F) {
+    const HOTKEY_ID: i32 = 1;
+    std::thread::spawn(move || unsafe {
+        if RegisterHotKey(
+            None,
+            HOTKEY_ID,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            VK_SPACE.0 as u32,
+        )
+        .is_err()
+        {
+            eprintln!("could not register Ctrl+Alt+Space hotkey (may already be in use)");
+            return;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
+                on_trigger();
+            }
+        }
+    });
 }

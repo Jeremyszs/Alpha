@@ -60,7 +60,7 @@ def adapters_for(text: str) -> str:
     """Adapters whose app name appears in the command or foreground window."""
     low = text.lower()
     out = []
-    for f in ADAPTERS_DIR.glob("*.md"):
+    for f in sorted(ADAPTERS_DIR.glob("*.md")):
         names = {f.stem.replace("-", " "), f.stem}
         if any(n in low for n in names):
             try:
@@ -72,7 +72,7 @@ def adapters_for(text: str) -> str:
 
 
 @tool("get_app_guide", "Read the adapter notes for an app (shortcuts, quirks, best rung).",
-      {"app": S("App name")}, ["app"])
+      {"app": S("App name")}, ["app"], group="learning")
 def get_app_guide(app: str) -> Result:
     f = ADAPTERS_DIR / f"{_slug(app)}.md"
     text = f.read_text("utf-8") if f.exists() else f"No guide for {app}. Available: {adapter_index()}"
@@ -96,7 +96,7 @@ def _write_saved(path: Path, text: str, replace: bool) -> None:
 @tool("save_app_guide", "Create or replace the adapter notes for an app, after learning its "
       "shortcuts or quirks. Markdown; first line is a one-line summary.",
       {"app": S("App name"), "content": S("Markdown")}, ["app", "content"],
-      risk=lambda a: _save_question(a, "app guide", "app", ADAPTERS_DIR, ".md"))
+      risk=lambda a: _save_question(a, "app guide", "app", ADAPTERS_DIR, ".md"), group="learning")
 def save_app_guide(app: str, content: str, *, _replace: bool = False) -> str:
     f = ADAPTERS_DIR / f"{_slug(app)}.md"
     _write_saved(f, content.strip() + "\n", _replace)
@@ -112,7 +112,7 @@ def save_app_guide(app: str, content: str, *, _replace: bool = False) -> str:
                   items={"type": "object", "properties": {"tool": {"type": "string"},
                                                           "args": {"type": "object"}}})},
       ["name", "description", "steps"],
-      risk=lambda a: _save_question(a, "skill", "name", SKILLS_DIR, ".json"))
+      risk=lambda a: _save_question(a, "skill", "name", SKILLS_DIR, ".json"), group="learning")
 def save_skill(name: str, description: str, steps: list[dict[str, Any]],
                params: list[str] | None = None, *, _replace: bool = False) -> str:
     if params is not None and not _valid_params(params):
@@ -149,7 +149,8 @@ def load_skill(name: str) -> dict[str, Any]:
 
 @tool("run_skill", "Run a saved skill with its parameters. If a step fails, fall back to doing "
       "the task step by step.",
-      {"name": S("Skill name"), "params": S("Values for placeholders", "object")}, ["name"])
+      {"name": S("Skill name"), "params": S("Values for placeholders", "object")}, ["name"],
+      group="learning")
 async def run_skill(name: str, params: dict[str, str] | None = None) -> Result:
     # The agent loop expands run_skill itself so each step still passes the
     # confirmation checks; this body only runs if called outside that path.

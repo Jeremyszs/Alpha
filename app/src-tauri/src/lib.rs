@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 #[cfg(windows)]
 mod win;
@@ -26,6 +26,22 @@ struct Agent {
     port: String,
     child: Mutex<Option<Child>>,
 }
+
+#[cfg(windows)]
+struct OverlayBounds(Mutex<HashMap<String, win::MonitorBounds>>);
+
+#[cfg(not(windows))]
+#[derive(Clone, Copy, serde::Serialize)]
+struct MonitorBounds {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    primary: bool,
+}
+
+#[cfg(not(windows))]
+struct OverlayBounds(Mutex<HashMap<String, MonitorBounds>>);
 
 /// Same folder as the agent's DATA_DIR (~/.deskai), which Windows never redirects.
 fn data_dir() -> PathBuf {
@@ -94,6 +110,16 @@ fn spawn_agent() -> Agent {
     let port = std::env::var("DESKAI_WS_PORT").unwrap_or_else(|_| "48765".into());
     let child = if managed { start_agent_process(&token) } else { None };
     Agent { managed, token, port, child: Mutex::new(child) }
+}
+
+#[tauri::command]
+fn overlay_bounds(
+    window: tauri::WebviewWindow,
+    bounds: tauri::State<OverlayBounds>,
+) -> Option<serde_json::Value> {
+    let map = bounds.0.lock().ok()?;
+    let b = map.get(window.label())?;
+    serde_json::to_value(b).ok()
 }
 
 /// The agent's WebSocket URL: ours if we started it, otherwise whatever a
@@ -220,7 +246,72 @@ fn open_folder(which: String) -> Result<(), String> {
     Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn hide_command(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("command") {
+        let _ = w.hide();
+    }
+}
+
 // ---------------------------------------------------------------- windows
+
+fn command_position(app: &AppHandle, width: f64) -> Option<(f64, f64)> {
+    let mon = app.primary_monitor().ok()??;
+    let scale = mon.scale_factor().max(1.0);
+    let mon_w = mon.size().width as f64 / scale;
+    let mon_h = mon.size().height as f64 / scale;
+    let mon_x = mon.position().x as f64 / scale;
+    let mon_y = mon.position().y as f64 / scale;
+    let x = mon_x + (mon_w - width) / 2.0;
+    let y = mon_y + (mon_h * 0.24).max(96.0);
+    Some((x, y))
+}
+
+fn open_command(app: &AppHandle, toggle: bool) {
+    const W: f64 = 520.0;
+    const H: f64 = 64.0;
+    if let Some(w) = app.get_webview_window("command") {
+        if toggle && w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+            return;
+        }
+        if let Some((x, y)) = command_position(app, W) {
+            let _ = w.set_position(LogicalPosition::new(x, y));
+        }
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = w.emit("command-open", ());
+        return;
+    }
+    let mut builder = WebviewWindowBuilder::new(app, "command", WebviewUrl::App("command.html".into()))
+        .title("Deskai Command")
+        .inner_size(W, H)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(true);
+    if let Some((x, y)) = command_position(app, W) {
+        builder = builder.position(x, y);
+    } else {
+        builder = builder.center();
+    }
+    match builder.build() {
+        Ok(w) => {
+            let w_blur = w.clone();
+            w.on_window_event(move |event| {
+                if let WindowEvent::Focused(false) = event {
+                    let _ = w_blur.hide();
+                }
+            });
+            let _ = w.set_focus();
+            let _ = w.emit("command-open", ());
+        }
+        Err(e) => eprintln!("could not open command bar: {e}"),
+    }
+}
 
 fn open_settings(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
@@ -240,6 +331,153 @@ fn open_settings(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+fn attach_overlay_dpi_guard(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let label = window.label().to_string();
+    let app_handle = app.clone();
+    let win_clone = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+            let bounds = app_handle
+                .state::<OverlayBounds>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&label).copied());
+            if let Some(b) = bounds {
+                win::fit_overlay_window(&win_clone, b);
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+fn sync_monitor_overlays(app: &AppHandle) {
+    let monitors = win::list_monitors();
+    let primary = monitors
+        .iter()
+        .copied()
+        .find(|m| m.primary)
+        .unwrap_or_else(win::primary_bounds);
+    let secondaries: Vec<win::MonitorBounds> = monitors.into_iter().filter(|m| !m.primary).collect();
+
+    if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
+        map.insert("overlay".into(), primary);
+    }
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let should_refit = overlay
+            .hwnd()
+            .map(|h| win::needs_refit(h.0 as isize, primary))
+            .unwrap_or(true);
+        if should_refit {
+            win::fit_overlay_window(&overlay, primary);
+        } else {
+            let _ = overlay.emit("overlay-bounds-changed", primary);
+        }
+    }
+
+    let mut active_labels: std::collections::HashSet<String> = std::collections::HashSet::new();
+    active_labels.insert("overlay".into());
+
+    for (idx, mon) in secondaries.into_iter().enumerate() {
+        let label = format!("overlay-{}", idx + 1);
+        active_labels.insert(label.clone());
+        if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
+            map.insert(label.clone(), mon);
+        }
+
+        if let Some(existing) = app.get_webview_window(&label) {
+            win::fit_overlay_window(&existing, mon);
+            continue;
+        }
+
+        let scale = (mon.dpi.max(96) as f64) / 96.0;
+        let built = WebviewWindowBuilder::new(
+            app,
+            &label,
+            WebviewUrl::App("index.html?role=monitor".into()),
+        )
+        .title("Deskai")
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .shadow(false)
+        .resizable(false)
+        .position(mon.left as f64 / scale, mon.top as f64 / scale)
+        .inner_size(mon.width as f64 / scale, (mon.height - 1).max(1) as f64 / scale)
+        .build();
+        match built {
+            Ok(win_view) => {
+                let _ = win_view.set_ignore_cursor_events(true);
+                attach_overlay_dpi_guard(app, &win_view);
+                win::fit_overlay_window(&win_view, mon);
+            }
+            Err(e) => eprintln!("could not create secondary overlay {label}: {e}"),
+        }
+    }
+
+    // Close and clean up any overlays for unplugged monitors.
+    let stale: Vec<String> = app
+        .state::<OverlayBounds>()
+        .0
+        .lock()
+        .ok()
+        .map(|map| {
+            map.keys()
+                .filter(|k| k.starts_with("overlay-") && !active_labels.contains(*k))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if !stale.is_empty() {
+        if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
+            for k in &stale {
+                map.remove(k);
+            }
+        }
+        for k in stale {
+            if let Some(w) = app.get_webview_window(&k) {
+                let _ = w.close();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn watch_monitors(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last = win::list_monitors();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let now = win::list_monitors();
+            let layout_changed = now != last;
+            let mut drifted = false;
+            if !layout_changed {
+                if let Ok(map) = app.state::<OverlayBounds>().0.lock() {
+                    for (label, b) in map.iter() {
+                        if let Some(w) = app.get_webview_window(label) {
+                            if let Ok(h) = w.hwnd() {
+                                if win::needs_refit(h.0 as isize, *b) {
+                                    drifted = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if layout_changed || drifted {
+                last = now;
+                let h = app.clone();
+                let _ = app.run_on_main_thread(move || sync_monitor_overlays(&h));
+            }
+        }
+    });
+}
+
 fn needs_setup() -> bool {
     let text = std::fs::read_to_string(env_path()).unwrap_or_default();
     parse_env(&text).get("DESKAI_API_KEY").map(|k| k.is_empty()).unwrap_or(true)
@@ -248,19 +486,31 @@ fn needs_setup() -> bool {
 pub fn run() {
     tauri::Builder::default()
         .manage(spawn_agent())
+        .manage(OverlayBounds(Mutex::new(HashMap::new())))
         .invoke_handler(tauri::generate_handler![
-            ws_url, agent_restart, settings_load, settings_save, open_folder
+            ws_url, overlay_bounds, agent_restart, settings_load, settings_save, open_folder, hide_command
         ])
         .setup(|app| {
             let overlay = app.get_webview_window("overlay").expect("overlay window");
             overlay.set_ignore_cursor_events(true)?;
             #[cfg(windows)]
             {
+                let primary = win::primary_bounds();
+                if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
+                    map.insert("overlay".into(), primary);
+                }
+                attach_overlay_dpi_guard(app.handle(), &overlay);
+                win::fit_overlay_window(&overlay, primary);
                 let hwnd = overlay.hwnd()?.0 as isize;
-                win::make_overlay(hwnd);
                 win::watch_visibility(hwnd, overlay.clone());
+
+                // Create/fit DPI-exact click-through overlays for all monitors and keep
+                // them synced across resolution, zoom scale, rotation, or hot-plug changes.
+                sync_monitor_overlays(app.handle());
+                watch_monitors(app.handle().clone());
             }
 
+            let type_cmd = MenuItem::with_id(app, "command", "Type a command… (Ctrl+Alt+Space)", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop (Esc Esc)", true, None::<&str>)?;
             let restart = MenuItem::with_id(app, "restart", "Restart Assistant", true, None::<&str>)?;
@@ -268,7 +518,7 @@ pub fn run() {
             let quit = MenuItem::with_id(app, "quit", "Quit Deskai", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&settings, &sep1, &stop, &restart, &logs, &sep2, &quit])?;
+            let menu = Menu::with_items(app, &[&type_cmd, &settings, &sep1, &stop, &restart, &logs, &sep2, &quit])?;
             TrayIconBuilder::with_id("deskai")
                 .icon(app.default_window_icon().cloned().expect("icon"))
                 .tooltip("Deskai")
@@ -280,6 +530,7 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, event| match event.id().as_ref() {
+                    "command" => open_command(app, false),
                     "settings" => open_settings(app),
                     "stop" => {
                         let _ = app.emit_to("overlay", "panic-request", ());
@@ -294,6 +545,15 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
+
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                win::watch_command_hotkey(move || {
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || open_command(&h, true));
+                });
+            }
 
             if needs_setup() || std::env::var_os("DESKAI_OPEN_SETTINGS").is_some() {
                 open_settings(app.handle());

@@ -22,6 +22,7 @@ const ICONS = {
   voice: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
   listening: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
   privacy: '<path d="M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
+  activity: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
 };
 
@@ -112,12 +113,31 @@ const PAGES: Page[] = [
     ],
   },
   {
+    id: "activity", title: "Activity", blurb: "Recent commands, steps taken, and one-click undo.", tint: "#5856d6", icon: ICONS.activity,
+    groups: [
+      { title: "Recent commands", note: "The last 50 completed commands are saved locally. One-click Undo is available for reversible actions from this session.", fields: [{ kind: "custom", id: "activity" }] },
+    ],
+  },
+  {
     id: "about", title: "About", blurb: "Deskai 0.1 · a voice assistant for your Windows desktop.", tint: "#636366", icon: ICONS.about,
     groups: [{ title: "Folders", fields: [{ kind: "custom", id: "folderlinks" }] }],
   },
 ];
 
 // ------------------------------------------------------------------ state
+
+type ActivityAction = { tool: string; label: string; result: string };
+type ActivityItem = {
+  id: string;
+  timestamp: string;
+  command: string;
+  summary: string;
+  actions: ActivityAction[];
+  undo_id?: string;
+  undo_label?: string;
+  undone?: boolean;
+  can_undo?: boolean;
+};
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 let saved: Values = {};
@@ -127,6 +147,9 @@ let socket: WebSocket | null = null;
 let mics: { name: string; match: string; state: string }[] | null = null;
 let probe: Record<string, { ok: boolean; detail: string }> | "running" | null = null;
 let extension: boolean | null = null;
+let historyItems: ActivityItem[] | null = null;
+let undoPendingId: string | null = null;
+let undoNotice: { ok: boolean; message: string } | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const nav = $<HTMLUListElement>("nav");
@@ -241,6 +264,46 @@ function customHtml(id: string): string {
         <div class="row-control"><span id="bridge-state" class="mic-state" data-state="${extension ? "live" : "silent"}">${extension ? "Connected" : "Not connected"}</span>
           <button class="btn btn-small" type="button" data-open="extension">Show Folder</button></div></div>`;
   }
+  if (id === "activity") {
+    const countLabel = historyItems === null
+      ? (socket ? "Loading…" : "Start the assistant to view activity")
+      : `${historyItems.length} ${historyItems.length === 1 ? "command" : "commands"}`;
+    const header = `<div class="row">${labelHtml("Command history", countLabel)}<div class="row-control">
+      <button class="btn btn-small" type="button" data-action="refresh-history" ${socket ? "" : "disabled"}>Refresh</button></div></div>`;
+    const notice = undoNotice
+      ? `<div class="row"><div class="activity-notice" style="flex:1"><span class="badge ${undoNotice.ok ? "ok" : "bad"}">${undoNotice.ok ? CHECK : CROSS}</span><span>${esc(undoNotice.message)}</span></div></div>`
+      : "";
+    if (historyItems === null) {
+      return `${header}${notice}<div class="row"><small class="empty">${socket ? "Loading recent activity…" : "Start the assistant to see recent commands."}</small></div>`;
+    }
+    if (historyItems.length === 0) {
+      return `${header}${notice}<div class="row"><small class="empty">No commands recorded yet. Ask Deskai to do something and it will appear here.</small></div>`;
+    }
+    const rows = historyItems.map((item) => {
+      const right = item.can_undo && item.undo_id
+        ? `<button class="btn btn-small" type="button" data-undo="${esc(item.undo_id)}" ${undoPendingId === item.undo_id || !socket ? "disabled" : ""}>${undoPendingId === item.undo_id ? "Undoing…" : "Undo"}</button>`
+        : item.undone
+          ? `<span class="mic-state" data-state="live">Undone</span>`
+          : "";
+      const steps = item.actions?.length
+        ? `<details class="activity-steps"><summary>${item.actions.length} ${item.actions.length === 1 ? "step" : "steps"}</summary><ol class="activity-step-list">${item.actions.map((a) => `<li>
+            <div class="activity-step-top"><code>${esc(a.tool)}</code><span class="activity-step-label">${esc(a.label)}</span></div>
+            ${a.result ? `<small class="activity-step-result">${esc(a.result)}</small>` : ""}</li>`).join("")}</ol></details>`
+        : "";
+      return `<div class="row stack">
+        <div class="activity-head">
+          <div class="activity-main">
+            <span class="activity-cmd">${esc(item.command)}</span>
+            <time class="activity-time">${esc(formatTime(item.timestamp))}</time>
+          </div>
+          ${right ? `<div class="activity-actions-right">${right}</div>` : ""}
+        </div>
+        ${item.summary ? `<p class="activity-summary">${esc(item.summary)}</p>` : ""}
+        ${steps}
+      </div>`;
+    }).join("");
+    return `${header}${notice}${rows}`;
+  }
   if (id === "folderlinks") {
     return [["data", "Logs and data", "Log file, Chrome profile, trash"], ["skills", "Skills and app guides", "What the assistant has learned"], ["env", "Settings file", "The .env this window edits"]]
       .map(([k, name, hint]) => `<div class="row">${labelHtml(name, hint)}<div class="row-control"><button class="btn btn-small" type="button" data-open="${k}">Show in Explorer</button></div></div>`).join("");
@@ -249,6 +312,16 @@ function customHtml(id: string): string {
 }
 
 const STATE_NAMES: Record<string, string> = { live: "Live", silent: "Silent", muted: "Muted", fake: "Not a mic", unavailable: "Busy" };
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay
+    ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
 
 function render() {
   renderNav();
@@ -276,6 +349,7 @@ nav.addEventListener("click", (e) => {
   render();
   content.scrollTop = 0;
   if (current === "listening" && mics === null) requestMics();
+  if (current === "activity") requestHistory();
 });
 
 content.addEventListener("input", (e) => {
@@ -307,6 +381,15 @@ content.addEventListener("click", (e) => {
     list.splice(Number(remove.dataset.remove), 1);
     return set("DESKAI_ALLOWLIST", list.join(";"), true);
   }
+  const undoBtn = t.closest<HTMLButtonElement>("[data-undo]");
+  if (undoBtn) {
+    const uid = undoBtn.dataset.undo!;
+    undoPendingId = uid;
+    undoNotice = null;
+    send({ type: "undo", id: uid });
+    render();
+    return;
+  }
   const open = t.closest<HTMLButtonElement>("[data-open]");
   if (open && inTauri) return void call("open_folder", { which: open.dataset.open });
   const action = t.closest<HTMLButtonElement>("[data-action]")?.dataset.action;
@@ -318,6 +401,8 @@ content.addEventListener("click", (e) => {
     send({ type: "test_voice", text: `Hi, I'm ${values.DESKAI_AGENT_NAME || "Deskai"}. This is how I sound.` });
   } else if (action === "mics") {
     requestMics();
+  } else if (action === "refresh-history") {
+    requestHistory();
   } else if (action === "add-folder") {
     const input = document.getElementById("new-folder") as HTMLInputElement;
     const path = input.value.trim();
@@ -375,6 +460,11 @@ function requestMics() {
   render();
 }
 
+function requestHistory() {
+  if (!socket) return;
+  send({ type: "get_history" });
+}
+
 function setStatus(on: boolean) {
   const el = $("status");
   el.dataset.on = String(on);
@@ -390,12 +480,14 @@ async function connect() {
     socket = ws;
     setStatus(true);
     if (current === "listening") requestMics();
+    else if (current === "activity") requestHistory();
     else render();
   };
   ws.onclose = () => {
     socket = null;
     setStatus(false);
     if (probe === "running") probe = null;
+    undoPendingId = null;
     extension = null;
     render();
     setTimeout(connect, 1500);
@@ -415,6 +507,13 @@ async function connect() {
     } else if (msg.type === "probe_result") {
       probe = msg.results;
       if (current === "model") render();
+    } else if (msg.type === "history") {
+      historyItems = Array.isArray(msg.items) ? msg.items : [];
+      if (current === "activity") render();
+    } else if (msg.type === "undo_result") {
+      undoPendingId = null;
+      undoNotice = { ok: !!msg.ok, message: String(msg.message || "") };
+      if (current === "activity") render();
     }
   };
 }
@@ -429,6 +528,14 @@ async function load() {
     saved = { DESKAI_AGENT_NAME: "Deskai", DESKAI_ACK: "On it.", DESKAI_PTT_KEY: "ctrl_r", DESKAI_BASE_URL: "https://api.example.com/v1", DESKAI_API_KEY: "sk-demo", DESKAI_MODEL: "deepseek-v4.1-flash", DESKAI_VISION: "1", DESKAI_TOOL_MODE: "native", DESKAI_MODEL_TIMEOUT: "20", DESKAI_TTS_CLOUD: "1", DESKAI_TTS_VOICE: "Kore", DESKAI_TTS_SPEED: "1.0", DESKAI_TTS_FORMAT: "pcm", DESKAI_TTS_ENGINE: "piper", DESKAI_PIPER_VOICE: "en_US-lessac-medium", DESKAI_STT_MODEL: "large-v3-turbo", DESKAI_STT_LANGUAGE: "en", DESKAI_STT_CLOUD: "0", DESKAI_MIC: "Microphone Array (Realtek" };
     mics = [{ name: "Microphone Array (Realtek(R) Audio)", match: "Microphone Array (Realtek(R) Au", state: "live" }, { name: "Microphone Array (InstaShare 2 - Driver only)", match: "Microphone Array (InstaShare 2 ", state: "fake" }];
     probe = { streaming: { ok: true, detail: "first token 0.66s" }, "tool calling": { ok: true, detail: "" }, vision: { ok: false, detail: "not supported" } };
+    historyItems = [
+      {
+        id: "demo1", timestamp: new Date().toISOString(), command: "Move report.pdf to Documents",
+        summary: "Moved report.pdf to your Documents folder.",
+        actions: [{ tool: "move_path", label: "Moving…", result: "Moved C:\\Users\\you\\Downloads\\report.pdf to C:\\Users\\you\\Documents\\report.pdf" }],
+        undo_id: "u1", undo_label: "move report.pdf", undone: false, can_undo: true,
+      },
+    ];
     setStatus(true);
     const page = new URLSearchParams(location.search).get("page");
     if (page) current = page;

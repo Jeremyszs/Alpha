@@ -29,7 +29,7 @@ def _endpoint():
 @tool("set_volume", "Set the speaker volume. Give level (0-100) for an exact value, or change "
       "(e.g. +10 or -20) to adjust. Unmutes when raising the volume.",
       {"level": S("Exact volume 0-100", "number"), "change": S("Relative change in points", "number")},
-      com_thread=True)
+      com_thread=True, group="system_controls")
 def set_volume(level: float | None = None, change: float | None = None) -> str:
     ep = _endpoint()
     now = ep.GetMasterVolumeLevelScalar() * 100
@@ -41,7 +41,7 @@ def set_volume(level: float | None = None, change: float | None = None) -> str:
 
 
 @tool("mute", "Mute, unmute, or toggle the speakers.",
-      {"state": S("on|off|toggle", enum=["on", "off", "toggle"])}, ["state"], com_thread=True)
+      {"state": S("on|off|toggle", enum=["on", "off", "toggle"])}, ["state"], com_thread=True, group="system_controls")
 def mute(state: str) -> str:
     ep = _endpoint()
     on = not ep.GetMute() if state == "toggle" else state == "on"
@@ -59,7 +59,7 @@ def _wmi():
 @tool("set_brightness", "Set the laptop screen brightness. Give level (0-100) or change "
       "(e.g. -20). External monitors usually can't be controlled this way.",
       {"level": S("Exact brightness 0-100", "number"), "change": S("Relative change in points", "number")},
-      com_thread=True)
+      com_thread=True, group="system_controls")
 def set_brightness(level: float | None = None, change: float | None = None) -> str:
     wmi = _wmi()
     current = list(wmi.InstancesOf("WmiMonitorBrightness"))
@@ -80,7 +80,7 @@ def set_brightness(level: float | None = None, change: float | None = None) -> s
 
 @tool("media", "Control whatever is playing (YouTube, Spotify, ...): play/pause, next, previous, stop.",
       {"action": S("play_pause|next|previous|stop", enum=["play_pause", "next", "previous", "stop"])},
-      ["action"])
+      ["action"], group="system_controls")
 def media(action: str) -> str:
     from pynput.keyboard import Key
     from .desktop import kb
@@ -97,7 +97,7 @@ PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 
 
 @tool("set_dark_mode", "Switch Windows between dark and light mode.",
-      {"mode": S("dark|light|toggle", enum=["dark", "light", "toggle"])}, ["mode"])
+      {"mode": S("dark|light|toggle", enum=["dark", "light", "toggle"])}, ["mode"], group="system_controls")
 def set_dark_mode(mode: str) -> str:
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE, 0,
                         winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
@@ -123,7 +123,7 @@ SETTINGS_PAGES = {
 
 
 @tool("open_settings_page", "Open a Windows Settings page so the user can change something there: "
-      + ", ".join(SETTINGS_PAGES) + ".", {"page": S("Page name")}, ["page"])
+      + ", ".join(SETTINGS_PAGES) + ".", {"page": S("Page name")}, ["page"], group="system_controls")
 def open_settings_page(page: str) -> str:
     import os
     uri = SETTINGS_PAGES.get(page.lower().strip())
@@ -135,7 +135,7 @@ def open_settings_page(page: str) -> str:
 
 # ---------------------------------------------------------------- status and power
 
-@tool("system_status", "Current volume, mute, screen brightness and battery.", com_thread=True)
+@tool("system_status", "Current volume, mute, screen brightness and battery.", com_thread=True, group="system_controls")
 def system_status() -> str:
     import psutil
     parts = []
@@ -158,7 +158,7 @@ def system_status() -> str:
     return ", ".join(parts) or "No status available."
 
 
-@tool("lock_screen", "Lock the PC (the user signs back in to continue).")
+@tool("lock_screen", "Lock the PC (the user signs back in to continue).", group="system_controls")
 def lock_screen() -> str:
     ctypes.windll.user32.LockWorkStation()
     return "Locked."
@@ -168,7 +168,8 @@ def lock_screen() -> str:
       {"action": S("sleep|restart|shutdown|sign_out", enum=["sleep", "restart", "shutdown", "sign_out"])},
       ["action"], risk=lambda a: {"sleep": "Put the PC to sleep?", "restart": "Restart the PC now?",
                                   "shutdown": "Shut down the PC now?",
-                                  "sign_out": "Sign out of Windows now?"}.get(a.get("action"), "Do that?"))
+                                  "sign_out": "Sign out of Windows now?"}.get(a.get("action"), "Do that?"),
+      group="system_controls")
 def power(action: str) -> str:
     if action == "sleep":
         ctypes.windll.powrprof.SetSuspendState(0, 0, 0)

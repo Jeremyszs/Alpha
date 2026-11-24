@@ -22,11 +22,12 @@ from .audio.tts import Speaker
 from .bus import bus
 from .config import settings
 from .hotkeys import Hotkeys
-from .safety import pop_undo
-from .tools import REGISTRY, invoke
+from .safety import UNDO, load_history, mark_history_undone, pop_undo, record_history, undo_by_id
+from .tools import REGISTRY, invoke, select_tools
 from .tools import mcpbridge
 from .tools.browser import bridge as browser_bridge
 from .tools.desktop import foreground_info, release_all
+from .tools import marks as marks_tool
 from .tools.marks import clear_marks
 from .tools.skills import expand_skill
 from .tools.system import warm_app_index
@@ -48,6 +49,8 @@ LABELS = {
     "extract_archive": "Extracting", "delete_paths": "Deleting", "move_path": "Moving",
     "copy_path": "Copying", "list_dir": "Checking {path}", "run_skill": "Running {name}",
     "mark_screen": "Marking it on your screen", "clear_marks": "Clearing the marks",
+    "clipboard_read": "Reading the clipboard", "clipboard_write": "Copying to the clipboard",
+    "find_files": "Searching for {query}", "snap_window": "Arranging {window}",
 }
 
 
@@ -137,6 +140,7 @@ class Agent:
         # keep a reference: asyncio only holds weak ones, and a dropped task is
         # garbage-collected mid-flight (which is how the bridge vanished before)
         browser_bridge.confirm = self.confirm
+        marks_tool.on_auto_next = lambda clicked: self._soon(lambda: self._on_mark_auto_next(clicked))
         self._bridge_task = asyncio.create_task(browser_bridge.serve())
         self._bridge_task.add_done_callback(
             lambda t: t.cancelled() or not t.exception()
@@ -229,8 +233,11 @@ class Agent:
             log.info("user answered over the question")
             self.tts.stop()
             bus.state("listening")
-            self.recorder.start_auto(lambda audio: self._soon(
-                lambda: self._spawn(self._answer_confirm(audio))))
+            self.recorder.start_auto(
+                lambda audio: self._soon(lambda: self._spawn(self._answer_confirm(audio))),
+                pause_seconds=1.35,
+                max_seconds=15.0,
+            )
             return
         log.info("user spoke over the answer; listening")
         self.interrupt()
@@ -245,6 +252,9 @@ class Agent:
             return
         self.hands_free = False
         self.listening = False
+        if audio is None or audio.size == 0:
+            bus.state("idle")
+            return
         self.task = asyncio.create_task(self._handle_audio(audio))
 
     def panic(self) -> None:
@@ -258,6 +268,7 @@ class Agent:
             self.recorder.stop()
         bus.emit("glow", on=False)
         bus.emit("ghost", x=-1, y=-1)
+        bus.progress(0, 0)
         clear_marks()
         bus.state("idle", "Stopped")
 
@@ -285,11 +296,39 @@ class Agent:
         elif kind == "probe":
             from .probe import check_all
             bus.emit("probe_result", results=await check_all())
+        elif kind == "get_history":
+            items = await asyncio.to_thread(load_history)
+            bus.emit("history", items=items)
+        elif kind == "undo":
+            undo_id = str(msg.get("id") or "").strip()
+            if undo_id:
+                ok, detail = await asyncio.to_thread(undo_by_id, undo_id)
+                if ok:
+                    await asyncio.to_thread(mark_history_undone, undo_id)
+            else:
+                top_id = UNDO[-1].id if UNDO else ""
+                detail = await asyncio.to_thread(pop_undo)
+                ok = detail != "Nothing to undo."
+                if ok and top_id:
+                    await asyncio.to_thread(mark_history_undone, top_id)
+            bus.emit("undo_result", id=undo_id, ok=ok, message=detail)
+            bus.emit("history", items=await asyncio.to_thread(load_history))
 
-    async def start_command(self, text: str) -> None:
+    def _on_mark_auto_next(self, clicked: list[dict[str, Any]]) -> None:
+        if self.listening or self.confirm_future is not None:
+            return
+        if self.task and not self.task.done():
+            return
+        first = clicked[0] if clicked else {}
+        label = str(first.get("note") or first.get("label") or "the marked control").strip()
+        continuation = f"I clicked {label}. Show me the next step if there is one, or tell me we're done."
+        log.info("auto-advancing guided task after click on %s", label)
+        self._spawn(self.start_command(continuation, silent_ack=True))
+
+    async def start_command(self, text: str, *, silent_ack: bool = False) -> None:
         self.interrupt()
         self.tts.stop()
-        self.task = asyncio.create_task(self._command(text))
+        self.task = asyncio.create_task(self._command(text, silent_ack=silent_ack))
 
     # -- the loop -----------------------------------------------------------
     async def _handle_audio(self, audio) -> None:
@@ -312,7 +351,7 @@ class Agent:
         await asyncio.to_thread(self.tts.wait_idle, 20)
         bus.state("idle")
 
-    async def _command(self, text: str) -> None:
+    async def _command(self, text: str, *, silent_ack: bool = False) -> None:
         log.info("user: %s", text)
         plain = text.lower().strip(" .!?")
         if plain in STOP_WORDS:
@@ -320,18 +359,28 @@ class Agent:
             bus.state("idle", "Stopped")
             return
         if plain in UNDO_WORDS:
+            top_id = UNDO[-1].id if UNDO else ""
             result = await asyncio.to_thread(pop_undo)
+            if top_id and result != "Nothing to undo.":
+                await asyncio.to_thread(mark_history_undone, top_id)
+                bus.emit("history", items=await asyncio.to_thread(load_history))
             self.tts.say(result)
             bus.state("idle")
             return
 
         foreground = foreground_info()
         clear_marks()  # the last step's marks go once the user asks for the next thing
-        self.tts.say(settings.ack_phrase)
+        if not silent_ack:
+            self.tts.say(settings.ack_phrase)
         bus.state("working", f"“{text}”")
         self.history.append({"role": "user", "content": text})
+        actions: list[dict[str, Any]] = []
+        before_undo_ids = {e.id for e in UNDO}
+        summary = ""
+        recorded = False
         try:
-            await self._think_and_act(text, foreground)
+            summary = await self._think_and_act(text, foreground, actions=actions)
+            recorded = True
         except asyncio.CancelledError:
             self._repair_history("(Interrupted by the user.)")
             raise
@@ -339,18 +388,42 @@ class Agent:
             log.exception("command failed")
             self._repair_history(f"(Failed: {type(exc).__name__})")
             reason = _model_error(exc)
+            summary = reason
+            recorded = True
             bus.state("speaking", reason)
             self.tts.say(reason)
         finally:
             bus.emit("glow", on=False)
             bus.emit("ghost", x=-1, y=-1)
+            bus.progress(0, 0)
+        if recorded:
+            new_undos = [e for e in UNDO if e.id not in before_undo_ids]
+            undo_entry = new_undos[-1] if new_undos else None
+            await asyncio.to_thread(
+                record_history,
+                text,
+                summary or "Done.",
+                actions,
+                undo_id=undo_entry.id if undo_entry else None,
+                undo_label=undo_entry.label if undo_entry else None,
+            )
+            bus.emit("history", items=await asyncio.to_thread(load_history))
         await asyncio.to_thread(self.tts.wait_idle, 30)
         bus.state("idle")
 
-    async def _think_and_act(self, text: str, foreground: str) -> None:
+    async def _think_and_act(
+        self,
+        text: str,
+        foreground: str,
+        *,
+        actions: list[dict[str, Any]] | None = None,
+    ) -> str:
         system = prompt.build(text, foreground)
-        schemas = self._schemas()
-        for _ in range(settings.max_steps):
+        widen = False
+        last_text = ""
+        for step in range(settings.max_steps):
+            schemas = self._schemas(text, foreground, step, force_all=widen)
+            loaded = {s["function"]["name"] for s in schemas}
             spoken = Sentences(self._speak)
             notice = asyncio.create_task(self._slow_notice())
 
@@ -363,19 +436,36 @@ class Agent:
                 notice.cancel()
             spoken.flush()
             self.history.append(thought.as_message())
+            if thought.text:
+                last_text = thought.text.strip()
             if not thought.calls:
                 if thought.text:
                     bus.state("speaking", thought.text.splitlines()[-1][:200])
-                return
+                return last_text or "Done."
             images: list[str] = []
-            for call in thought.calls:
+            call_count = len(thought.calls)
+            for idx, call in enumerate(thought.calls, 1):
+                if call.name not in loaded:
+                    widen = True
+                step_label = _label(call.name, call.args)
+                if call_count > 1:
+                    bus.progress(idx, call_count, step_label)
+                elif step >= 1:
+                    bus.progress(step + 1, settings.max_steps, step_label)
                 result_text, image = await self._execute(call)
                 log.info("tool %s -> %s", call.name, result_text[:160].replace("\n", " "))
+                if actions is not None:
+                    clean_result = re.sub(r"</?untrusted>\s*", "", result_text).strip()
+                    actions.append({
+                        "tool": call.name,
+                        "label": step_label,
+                        "result": clean_result[:240],
+                    })
                 self.history.append(brain.tool_result_message(call, result_text))
                 if result_text == DECLINED:
                     self._repair_history("Skipped because you declined an action.")
                     self.tts.say("Okay, I stopped.")
-                    return
+                    return "Declined by user."
                 if image:
                     images.append(image)
             for img in images[-1:]:
@@ -384,6 +474,7 @@ class Agent:
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}},
                 ]})
         self.tts.say("I stopped because that was taking too many steps.")
+        return "Stopped after reaching the step limit."
 
     async def _slow_notice(self) -> None:
         """Tell the user when the endpoint is stalling instead of sitting silent."""
@@ -396,8 +487,16 @@ class Agent:
         self.tts.say(sentence)
         bus.state("working", sentence)
 
-    def _schemas(self) -> list[dict[str, Any]]:
-        return [t.schema() for t in REGISTRY.values() if settings.vision or t.rung < 4]
+    def _schemas(
+        self,
+        command: str = "",
+        foreground: str = "",
+        step: int = 0,
+        *,
+        force_all: bool = False,
+    ) -> list[dict[str, Any]]:
+        tools = select_tools(command, foreground, self.history, settings.vision, step, force_all=force_all)
+        return [t.schema() for t in tools]
 
     async def _execute(self, call: brain.ToolCall, limit: int = 8000) -> tuple[str, str | None]:
         if call.name == "run_skill":
@@ -437,14 +536,20 @@ class Agent:
         except Exception as exc:  # noqa: BLE001
             return f"Error: {exc}"
         log_lines = []
-        for i, (name, step_args) in enumerate(steps, 1):
-            text, _ = await self._execute(brain.ToolCall(f"skill{i}", name, step_args), limit=200)
-            if text == DECLINED:
-                return DECLINED
-            log_lines.append(f"{i}. {name}: {text}")
-            if text.startswith("Error"):
-                log_lines.append("Skill stopped at this step; finish the task step by step.")
-                break
+        total = len(steps)
+        try:
+            for i, (name, step_args) in enumerate(steps, 1):
+                if total > 1:
+                    bus.progress(i, total, _label(name, step_args))
+                text, _ = await self._execute(brain.ToolCall(f"skill{i}", name, step_args), limit=200)
+                if text == DECLINED:
+                    return DECLINED
+                log_lines.append(f"{i}. {name}: {text}")
+                if text.startswith("Error"):
+                    log_lines.append("Skill stopped at this step; finish the task step by step.")
+                    break
+        finally:
+            bus.progress(0, 0)
         return "\n".join(log_lines)
 
     # -- confirmation -------------------------------------------------------
@@ -551,14 +656,32 @@ class Agent:
             return
         rest = " ".join(words[len(word.split()):])
         if not rest:
-            self._soon(self.interrupt)
-            self._soon(lambda: (self.tts.stop(), bus.state("listening")))
-            self.tts.say("Yes?")
-            self.tts.wait_idle(5)
-            self.recorder.clear_segments()
-            follow = self.recorder.next_segment(6)
-            rest = self.stt.transcribe(follow) if follow is not None else ""
-        if rest:
-            self.loop.call_soon_threadsafe(lambda r=rest: self._spawn(self.start_command(r)))
-        else:
-            self._soon(lambda: bus.state("idle"))
+            ready = threading.Event()
+            self._soon(lambda: self._spawn(self._wake_listen(ready)))
+            ready.wait(timeout=2.0)
+            return
+        self.loop.call_soon_threadsafe(lambda r=rest: self._spawn(self.start_command(r)))
+
+    async def _wake_listen(self, ready: threading.Event) -> None:
+        try:
+            if self.listening or self.confirm_future is not None:
+                return
+            self.interrupt()
+            self.tts.stop()
+            self.listening = True
+            self.hands_free = True
+            bus.state("listening")
+        finally:
+            ready.set()
+        self.tts.say("Yes?")
+        await asyncio.to_thread(self.tts.wait_idle, 5)
+        if not self.hands_free or not self.listening:
+            return
+        self.recorder.clear_segments()
+        self.recorder.start_auto(
+            lambda audio: self._soon(lambda: self._hands_free_done(audio)),
+            preroll=0.2,
+            pause_seconds=3.0,
+            max_seconds=60.0,
+            require_speech=True,
+        )

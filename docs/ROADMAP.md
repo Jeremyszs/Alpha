@@ -10,9 +10,9 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 |---|---|---|---|
 | Phase 0 | Housekeeping, Live Verification & Clean Baseline | `Done` | 2026-11-24 |
 | Phase 1 | Show me (screen marks) + Security & Chrome Pairing | `Done` | 2026-11-24 |
-| Phase 2 | Accuracy, Latency & Cost | `Not Started` | 2026-11-23 |
-| Phase 3 | Everyday Capability & Multi-Monitor | `Not Started` | 2026-11-23 |
-| Phase 4 | App UX, Trust & Hardware Verification | `Not Started` | 2026-11-23 |
+| Phase 2 | Accuracy, Latency & Cost | `Done` | 2026-11-24 |
+| Phase 3 | Everyday Capability & Multi-Monitor | `Done` | 2026-11-24 |
+| Phase 4 | App UX, Trust & Hardware Verification | `Partial` | 2026-11-24 |
 | Phase 5 | Engineering Quality & Distribution | `Not Started` | 2026-11-23 |
 
 ---

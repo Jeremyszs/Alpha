@@ -17,9 +17,12 @@ log = logging.getLogger("deskai.recorder")
 
 RATE = 16_000
 BLOCK = 480  # 30 ms
-PAUSE_BLOCKS = 45  # ~1.35 s of quiet ends a hands-free clip (natural pauses are shorter)
+PAUSE_BLOCKS = 45  # ~1.35 s of quiet ends a background VAD segment (wake word / confirm)
+COMMAND_PAUSE_SECONDS = 3.0  # 3.0 s of silence ends an active hands-free command
 SUSTAIN = 0.5  # once speaking, only a level below half the start threshold counts as quiet
 MAX_SECONDS = 15
+COMMAND_MAX_SECONDS = 60.0  # safety cap for a single hands-free command
+TRAILING_SILENCE_BLOCKS = 10  # ~0.3 s of trailing padding kept when trimming long silence
 
 
 class Recorder:
@@ -43,6 +46,10 @@ class Recorder:
         # hands-free clip state
         self._auto_done: Callable[[np.ndarray], None] | None = None
         self._quiet = 0
+        self._auto_pause_blocks = max(1, int(round(COMMAND_PAUSE_SECONDS * RATE / BLOCK)))
+        self._auto_max_seconds = COMMAND_MAX_SECONDS
+        self._auto_require_speech = False
+        self._auto_heard_speech = False
         # wake-word VAD state
         self.vad_enabled = False
         self._speech: list[np.ndarray] = []
@@ -96,21 +103,43 @@ class Recorder:
         # hysteresis: mid-sentence dips and soft syllables must not end the clip
         voiced = rms > start_level * SUSTAIN
         finished: np.ndarray | None = None
+        done: Callable[[np.ndarray], None] | None = None
         with self._lock:
             self._ring.append(block)
             if self._recording:
                 self._frames.append(block)
                 if self._auto_done is not None:
-                    self._quiet = 0 if voiced else self._quiet + 1
-                    too_long = len(self._frames) * BLOCK > RATE * MAX_SECONDS
-                    if self._quiet > PAUSE_BLOCKS or too_long:
-                        finished = np.concatenate(self._frames)
+                    if not self._auto_heard_speech:
+                        if loud:
+                            self._auto_heard_speech = True
+                            self._quiet = 0
+                        else:
+                            self._quiet += 1
+                    else:
+                        self._quiet = 0 if voiced else self._quiet + 1
+                    too_long = len(self._frames) * BLOCK >= int(RATE * self._auto_max_seconds)
+                    if self._quiet >= self._auto_pause_blocks or too_long:
+                        if self._auto_require_speech and not self._auto_heard_speech:
+                            finished = np.zeros(0, dtype=np.float32)
+                        else:
+                            trim = (
+                                self._quiet - TRAILING_SILENCE_BLOCKS
+                                if self._quiet > TRAILING_SILENCE_BLOCKS and len(self._frames) > self._quiet
+                                else 0
+                            )
+                            frames = self._frames[:-trim] if trim > 0 else self._frames
+                            finished = np.concatenate(frames) if frames else np.zeros(0, dtype=np.float32)
                         done, self._auto_done = self._auto_done, None
                         self._recording = False
                         self._frames = []
-            elif not loud and not self._in_speech:
-                self.noise = 0.98 * self.noise + 0.02 * rms
-        if finished is not None:
+                        self._quiet = 0
+                        self._auto_heard_speech = False
+            else:
+                if not loud and not self._in_speech:
+                    self.noise = 0.98 * self.noise + 0.02 * rms
+                if self.vad_enabled:
+                    self._vad(block, loud, voiced)
+        if finished is not None and done is not None:
             done(finished)
         now = time.monotonic()
         if self.on_level and (self._recording or self._in_speech) and now - self._last_level_emit > 0.05:
@@ -118,8 +147,6 @@ class Recorder:
             self.on_level(min(1.0, rms * 12))
         if self.on_block:
             self.on_block(rms)
-        if self.vad_enabled:
-            self._vad(block, loud, voiced)
 
     def _vad(self, block: np.ndarray, loud: bool, voiced: bool) -> None:
         if not self._in_speech:
@@ -144,25 +171,45 @@ class Recorder:
         with self._lock:
             self._auto_done = None
             self._frames = []
+            self._in_speech = False
+            self._speech = []
+            self._silent_blocks = 0
             self._recording = True
 
     def stop(self) -> np.ndarray:
         with self._lock:
             self._recording = False
             self._auto_done = None
+            self._quiet = 0
+            self._auto_heard_speech = False
             frames, self._frames = self._frames, []
         return np.concatenate(frames) if frames else np.zeros(0, dtype=np.float32)
 
-    # -- hands-free clip (barge-in) -------------------------------------------
-    def start_auto(self, on_done: Callable[[np.ndarray], None], preroll: float = 0.6) -> None:
-        """Record from `preroll` seconds ago until the speaker pauses, then call
-        on_done(audio) from the audio thread."""
+    # -- hands-free clip (wake word follow-up & barge-in) ---------------------
+    def start_auto(
+        self,
+        on_done: Callable[[np.ndarray], None],
+        preroll: float = 0.6,
+        *,
+        pause_seconds: float = COMMAND_PAUSE_SECONDS,
+        max_seconds: float = COMMAND_MAX_SECONDS,
+        require_speech: bool = False,
+    ) -> None:
+        """Record from `preroll` seconds ago until `pause_seconds` of silence,
+        then call on_done(audio) from the audio thread."""
         self.open()
-        keep = max(1, int(preroll * RATE / BLOCK))
+        keep = max(0, int(preroll * RATE / BLOCK))
         with self._lock:
-            self._frames = list(self._ring)[-keep:]
+            self._frames = list(self._ring)[-keep:] if keep > 0 else []
             self._quiet = 0
+            self._auto_pause_blocks = max(1, int(round(pause_seconds * RATE / BLOCK)))
+            self._auto_max_seconds = max_seconds
+            self._auto_require_speech = require_speech
+            self._auto_heard_speech = not require_speech
             self._auto_done = on_done
+            self._in_speech = False
+            self._speech = []
+            self._silent_blocks = 0
             self._recording = True
 
     @property
@@ -178,7 +225,12 @@ class Recorder:
             return None
 
     def clear_segments(self) -> None:
-        while not self._segments.empty():
-            self._segments.get_nowait()
-        self._in_speech = False
-        self._speech = []
+        with self._lock:
+            while not self._segments.empty():
+                try:
+                    self._segments.get_nowait()
+                except queue.Empty:
+                    break
+            self._in_speech = False
+            self._speech = []
+            self._silent_blocks = 0

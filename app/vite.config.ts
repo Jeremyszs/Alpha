@@ -6,6 +6,6 @@ export default defineConfig({
   build: {
     target: "es2022",
     outDir: "dist",
-    rollupOptions: { input: { overlay: "index.html", settings: "settings.html" } },
+    rollupOptions: { input: { overlay: "index.html", settings: "settings.html", command: "command.html" } },
   },
 });

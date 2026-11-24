@@ -11,21 +11,66 @@ type Msg =
   | { type: "ghost"; x: number; y: number }
   | { type: "glow"; on: boolean }
   | { type: "marks"; items: Mark[] }
-  | { type: "marks_remove"; ids: number[] };
+  | { type: "marks_remove"; ids: number[] }
+  | { type: "progress"; step: number; total: number; label?: string };
 
 type Mark = { id?: number; x: number; y: number; w: number; h: number; label: string; note: string; tone: "point" | "problem" };
+type MonitorBounds = { left: number; top: number; width: number; height: number; dpi?: number; primary: boolean };
 
 const $ = <T extends Element>(id: string) => document.getElementById(id) as unknown as T;
 const pill = $<HTMLDivElement>("pill");
 const orb = $<HTMLSpanElement>("orb");
 const glyph = $<SVGSVGElement>("glyph");
 const line = $<HTMLParagraphElement>("line");
+const progressEl = $<HTMLSpanElement>("progress");
 const question = $<HTMLParagraphElement>("question");
 const caption = $<HTMLParagraphElement>("caption");
 const wave = $<HTMLCanvasElement>("wave");
 const glow = $<HTMLDivElement>("glow");
 const ghost = $<SVGSVGElement>("ghost");
 const marks = $<HTMLDivElement>("marks");
+
+const params = new URLSearchParams(window.location.search);
+const isSecondaryMonitor = params.get("role") === "monitor";
+if (isSecondaryMonitor) {
+  document.body.dataset.role = "monitor";
+}
+
+let monitorBounds: MonitorBounds | null = null;
+
+function containsPoint(px: number, py: number): boolean {
+  if (!monitorBounds) return true;
+  return (
+    px >= monitorBounds.left &&
+    px < monitorBounds.left + monitorBounds.width &&
+    py >= monitorBounds.top &&
+    py < monitorBounds.top + monitorBounds.height
+  );
+}
+
+function scaleXY(): { sx: number; sy: number } {
+  if (
+    monitorBounds &&
+    monitorBounds.width > 0 &&
+    monitorBounds.height > 0 &&
+    window.innerWidth > 0 &&
+    window.innerHeight > 0
+  ) {
+    return {
+      sx: window.innerWidth / monitorBounds.width,
+      sy: window.innerHeight / Math.max(1, monitorBounds.height - 1),
+    };
+  }
+  const inv = 1 / (window.devicePixelRatio || 1);
+  return { sx: inv, sy: inv };
+}
+
+function toLocalCss(px: number, py: number): { x: number; y: number } {
+  const { sx, sy } = scaleXY();
+  const ox = monitorBounds ? monitorBounds.left : 0;
+  const oy = monitorBounds ? monitorBounds.top : 0;
+  return { x: (px - ox) * sx, y: (py - oy) * sy };
+}
 
 // Dynamic Island motion: a slightly under-damped spring (damping 0.82, response 0.42 s).
 const spring = springEasing(0.82, 0.42);
@@ -44,16 +89,35 @@ const GLYPHS: Partial<Record<ViewState, string>> = {
 
 let view: ViewState = "idle";
 let settleTimer = 0;
+let currentLineText = "";
+let progressText = "";
 
 // Off-screen twin of .line, so the island sizes to the real rendered text.
 const ruler = document.createElement("span");
 ruler.className = "ruler";
 document.body.append(ruler);
 
-function lineWidth(text: string): number {
+function lineWidth(text: string, prog = ""): number {
   ruler.textContent = text;
+  const textW = ruler.getBoundingClientRect().width;
+  const progW = prog ? prog.length * 7.2 + 20 : 0;
   const chrome = 8 + 26 + 10 + 18; // padding-left, orb, gap, padding-right
-  return Math.round(Math.min(560, Math.max(180, ruler.getBoundingClientRect().width + chrome + 4)));
+  return Math.round(Math.min(600, Math.max(180, textW + progW + chrome + 4)));
+}
+
+function renderProgress() {
+  const visible = view === "working" && progressText.length > 0;
+  progressEl.textContent = visible ? progressText : "";
+  progressEl.classList.toggle("on", visible);
+  if (view === "working") {
+    pill.style.setProperty("--w", `${lineWidth(currentLineText, visible ? progressText : "")}px`);
+  }
+}
+
+function clearProgress() {
+  if (!progressText) return;
+  progressText = "";
+  renderProgress();
 }
 
 function show(next: ViewState, text = "") {
@@ -66,15 +130,20 @@ function show(next: ViewState, text = "") {
   } else if (next === "listening" || next === "idle") {
     pill.style.removeProperty("--w");
   } else {
+    currentLineText = text;
     line.textContent = text;
-    pill.style.setProperty("--w", `${lineWidth(text)}px`);
+    const prog = next === "working" ? progressText : "";
+    pill.style.setProperty("--w", `${lineWidth(text, prog)}px`);
   }
+  renderProgress();
   pill.setAttribute("aria-label", text || next);
 }
 
 function onState(state: AgentState, text: string) {
+  if (isSecondaryMonitor) return;
   clearTimeout(settleTimer);
   if (state === "idle") {
+    clearProgress();
     if (text === "Stopped") {
       show("stopped", "Stopped");
       settleTimer = window.setTimeout(() => show("idle"), 1400);
@@ -88,6 +157,20 @@ function onState(state: AgentState, text: string) {
   }
   if (state === "listening") levels.fill(0);
   show(state, text || (state === "working" ? "Working…" : ""));
+}
+
+function onProgress(step: number, total: number, label = "") {
+  if (isSecondaryMonitor) return;
+  if (!total || total <= 0 || !step || step <= 0) {
+    clearProgress();
+    return;
+  }
+  progressText = `Step ${step} of ${total}`;
+  if (label && view === "working") {
+    currentLineText = label;
+    line.textContent = label;
+  }
+  renderProgress();
 }
 
 // ---------------------------------------------------------------- waveform + orb
@@ -135,6 +218,7 @@ function onLevel(v: number) {
 let captionTimer = 0;
 
 function onCaption(text: string) {
+  if (isSecondaryMonitor) return;
   clearTimeout(captionTimer);
   caption.textContent = text;
   caption.classList.add("on");
@@ -142,12 +226,16 @@ function onCaption(text: string) {
 }
 
 function onGhost(x: number, y: number) {
-  if (x < 0) {
+  if (x === -1 && y === -1) {
     ghost.classList.remove("on");
     return;
   }
-  const dpr = window.devicePixelRatio || 1;
-  ghost.style.translate = `${x / dpr}px ${y / dpr}px`;
+  if (!containsPoint(x, y)) {
+    ghost.classList.remove("on");
+    return;
+  }
+  const pos = toLocalCss(x, y);
+  ghost.style.translate = `${pos.x}px ${pos.y}px`;
   ghost.classList.remove("on");
   void ghost.getBoundingClientRect();
   ghost.classList.add("on");
@@ -181,13 +269,15 @@ function removeMarks(ids: number[]) {
 
 function onMarks(items: Mark[]) {
   clearMarks();
-  if (!items.length) return;
-  const dpr = window.devicePixelRatio || 1;
-  items.forEach((m, i) => {
-    const x = m.x / dpr - RING_PAD;
-    const y = m.y / dpr - RING_PAD;
-    const w = m.w / dpr + RING_PAD * 2;
-    const h = m.h / dpr + RING_PAD * 2;
+  const visible = items.filter((m) => containsPoint(m.x + m.w / 2, m.y + m.h / 2));
+  if (!visible.length) return;
+  const { sx, sy } = scaleXY();
+  visible.forEach((m, i) => {
+    const origin = toLocalCss(m.x, m.y);
+    const x = origin.x - RING_PAD;
+    const y = origin.y - RING_PAD;
+    const w = m.w * sx + RING_PAD * 2;
+    const h = m.h * sy + RING_PAD * 2;
 
     const ring = document.createElement("div");
     ring.className = "spot";
@@ -241,6 +331,8 @@ function handle(msg: Msg) {
       return onMarks(msg.items ?? []);
     case "marks_remove":
       return removeMarks(msg.ids ?? []);
+    case "progress":
+      return onProgress(msg.step, msg.total, msg.label ?? "");
   }
 }
 
@@ -269,13 +361,19 @@ async function connect() {
     socket = null;
     glow.classList.remove("on");
     ghost.classList.remove("on");
+    clearProgress();
     clearMarks();
     setTimeout(connect, 1500);
   };
 }
 
 async function bindShell() {
+  const { invoke } = await import("@tauri-apps/api/core");
+  monitorBounds = await invoke<MonitorBounds | null>("overlay_bounds").catch(() => null);
   const { listen } = await import("@tauri-apps/api/event");
+  await listen<MonitorBounds>("overlay-bounds-changed", (e) => {
+    monitorBounds = e.payload;
+  });
   await listen<string>("visibility", (e) => {
     document.body.dataset.visibility = e.payload;
   });

@@ -280,7 +280,7 @@ def _target(url: str, search: str) -> str:
 
 @tool("browser_open", "Open an HTTP(S) URL or search in Chrome (reusing the active tab, or new_tab=true).",
       {"url": S("URL to open"), "search": S("Search terms instead of a URL"),
-       "new_tab": S("Open in a new tab", "boolean")}, rung=1, drives_ui=True)
+       "new_tab": S("Open in a new tab", "boolean")}, rung=1, drives_ui=True, group="browser")
 async def browser_open(url: str = "", search: str = "", new_tab: bool = False) -> str:
     if type(new_tab) is not bool:
         raise ValueError("new_tab must be a boolean.")
@@ -293,7 +293,7 @@ async def browser_open(url: str = "", search: str = "", new_tab: bool = False) -
 
 
 @tool("browser_read", "Read the current tab of the user's Chrome: title, visible text and "
-      "numbered clickable elements.", {"max_chars": S("Text budget, default 4000", "integer")}, rung=1)
+      "numbered clickable elements.", {"max_chars": S("Text budget, default 4000", "integer")}, rung=1, group="browser")
 async def browser_read(max_chars: int = 4000) -> Result:
     r = await bridge.call("read", maxChars=max_chars)
     return Result(f"URL: {r.get('url')}\nTitle: {r.get('title')}\n\nText:\n{r.get('text')}\n\n"
@@ -346,7 +346,7 @@ async def _confirm(question: str) -> bool:
 @tool("browser_click", "Click an element in the current Chrome tab by its number from browser_read, "
       "or by its visible text.",
       {"element": S("Element number", "integer"), "text": S("Visible text of the element")},
-      rung=1, drives_ui=True)
+      rung=1, drives_ui=True, group="browser")
 async def browser_click(element: int | None = None, text: str = "") -> Result | str:
     target = await _inspect("click", element, text)
     # Even an ordinary control can have side effects through page event handlers.
@@ -361,7 +361,7 @@ async def browser_click(element: int | None = None, text: str = "") -> Result | 
       "submit=true requests submission of a native form.",
       {"element": S("Element number", "integer"), "label": S("Field label/placeholder"),
        "text": S("Text to type"), "submit": S("Submit after typing", "boolean")},
-      ["text"], rung=1, drives_ui=True)
+      ["text"], rung=1, drives_ui=True, group="browser")
 async def browser_type(text: str, element: int | None = None, label: str = "",
                        submit: bool = False) -> str:
     if type(submit) is not bool or not isinstance(text, str):
@@ -379,7 +379,7 @@ async def browser_type(text: str, element: int | None = None, label: str = "",
 @tool("browser_tabs", "List open HTTP(S) Chrome tabs, or switch to or close one from the latest list.",
       {"action": S("list|switch|close", enum=["list", "switch", "close"]),
        "index": S("Tab number from the latest list", "integer")},
-      ["action"], rung=1)
+      ["action"], rung=1, group="browser")
 async def browser_tabs(action: str, index: int | None = None) -> Result | str:
     if action not in {"list", "switch", "close"}:
         raise ValueError("Unknown browser tab action.")
@@ -406,7 +406,7 @@ async def browser_tabs(action: str, index: int | None = None) -> Result | str:
 @tool("browser_nav", "Go back, forward, reload, or scroll the current Chrome tab.",
       {"action": S("back|forward|reload|scroll_down|scroll_up",
                    enum=["back", "forward", "reload", "scroll_down", "scroll_up"])},
-      ["action"], rung=1, drives_ui=True)
+      ["action"], rung=1, drives_ui=True, group="browser")
 async def browser_nav(action: str) -> str:
     if action not in {"back", "forward", "reload", "scroll_down", "scroll_up"}:
         raise ValueError("Unknown browser navigation action.")

@@ -99,3 +99,132 @@
 
 ### Next Recommended Step
 - Begin **Phase 2 (Accuracy, Latency & Cost)** in `docs/ROADMAP.md`, starting with **2.1 Cache-Friendly Prompt Ordering** and **2.2 Filter Background / Shell Noise Windows**.
+
+
+---
+
+## 2026-11-24 — Phase 2: Accuracy, Latency & Cost
+
+### Status
+- `Done` (All 5 Phase 2 deliverables implemented with unit tests; full test suite and TypeScript typecheck pass.)
+
+### Done
+- **2.1 Cache-Friendly Prompt Ordering (`agent/src/deskai/prompt.py`, `agent/src/deskai/tools/skills.py`, `agent/tests/test_prompt.py`):**
+  - Reordered `prompt.build(command, foreground)` strictly from static to dynamic: `BASE` + vision-off note → `Environment` (`Home folder` & `Approved folders`) → `App guides` (`adapter_index()`) → `Saved skills` (`skill_index()`) → `Guides for the apps in play` (`adapters_for(...)`) → `Context` (`Now`, `Foreground window`, `Open windows`).
+  - Sorted `ADAPTERS_DIR.glob("*.md")` in `skills.adapters_for()` for deterministic ordering.
+  - Updated `BASE` instructions to document Set-of-Mark numbered screenshots and post-action verification.
+  - Added 2 unit tests in `agent/tests/test_prompt.py` asserting byte-identical static prefixes across different timestamps/foregrounds and verifying strict ordering.
+- **2.2 Background / Cloaked Window Filtering (`agent/src/deskai/tools/desktop.py`, `agent/tests/test_desktop_windows.py`):**
+  - Added `_is_cloaked(hwnd)` querying `DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED=14, ...)` via `ctypes.windll.dwmapi` with graceful error fallback.
+  - Added `IGNORED_PROCESSES` filtering (`TextInputHost.exe`, `Nahimic3.exe`, `NVIDIA Overlay.exe`, `SearchHost.exe`, `ShellExperienceHost.exe`, `StartMenuExperienceHost.exe`) in `_windows()`.
+  - Added 2 unit tests in `agent/tests/test_desktop_windows.py`.
+- **2.3 Dynamic Tool Subsetting (`agent/src/deskai/tools/base.py`, `agent/src/deskai/tools/__init__.py`, `agent/src/deskai/tools/{browser,controls,marks,mcpbridge,skills,system,uia,vision}.py`, `agent/src/deskai/agent.py`, `agent/tests/test_tool_routing.py`):**
+  - Added `group: str = "core"` to `Tool` and `@tool(...)` and tagged all 50 built-in tools plus dynamic MCP tools across `core`, `system_controls`, `files`, `browser`, `uia`, `vision`, `marks`, `learning`, and `mcp`.
+  - Implemented deterministic `select_tools(command, foreground, history, has_vision, step, force_all=False)` with `core`-first `(group, name)` ordering, foreground/intent/last-3-turns routing, vision gating, and automatic widening on `step >= 2` or when the model calls an unloaded tool.
+  - Wired `Agent._think_and_act` and `Agent._schemas` to use `select_tools`.
+  - Added 6 unit tests in `agent/tests/test_tool_routing.py` verifying group tagging, >=40% schema reduction on common commands, deterministic ordering, vision gating, and widening fallback.
+- **2.4 Set-of-Mark Numbered Screenshots (`agent/src/deskai/tools/uia.py`, `agent/src/deskai/tools/vision.py`, `agent/src/deskai/tools/marks.py`, `agent/tests/test_set_of_mark.py`):**
+  - Added `uia.foreground_controls()` (running `_collect_foreground_controls()` on `COM_POOL`) returning up to 60 visible, non-overlapping interactive controls with physical rects while populating `uia._cache`.
+  - Added `vision.screen_to_image()` and `vision.annotate_image()` drawing crisp numbered boxes `[1]`, `[2]`, ... onto resized PNGs via `PIL.ImageDraw`, and updated `screenshot(annotate: bool = True)` to return the annotated image and compact legend (`untrusted=True`).
+  - Updated `marks.py` `MARK` schema description so `id` references both `ui_inspect` and annotated screenshots.
+  - Added 3 unit tests in `agent/tests/test_set_of_mark.py` covering DPI/downscale coordinate mapping, box drawing, overlap deduplication, and `screenshot()` legend output.
+- **2.5 Post-Action Verification (`agent/src/deskai/tools/desktop.py`, `agent/src/deskai/tools/uia.py`, `agent/src/deskai/prompt.py`, `agent/tests/test_post_action.py`):**
+  - Enriched `focus_window`, `window_action`, `press_keys`, `type_text`, and `ui_act` with ~100ms settle + post-action state (`foreground_info()`, focus confirmation, minimize/maximize/close state, `el.get_value()` on `set_text`, `el.get_toggle_state()` on `toggle`), returning `Result(..., untrusted=True)`.
+  - Added 3 unit tests in `agent/tests/test_post_action.py` including graceful fallback when controls do not support `get_value()` or `get_toggle_state()`.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (42 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+
+### Missed / Deferred
+- Live voice/UI smoke test of Set-of-Mark screenshots and dynamic tool routing against a live LLM endpoint (not yet run on live hardware).
+- Changes are left uncommitted in the working tree for review/commit.
+
+### Mistakes / Unresolved Issues
+- Initial run of `test_prompt.py` and `test_saved_instructions.py` hit `KeyError: '"id"'` because `{"id": ...}` inside `prompt.BASE` needed doubled braces `{{"id": ...}}` for `.format(...)`; fixed and verified.
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Commit Phase 2 changes (or run a quick live smoke test of annotated `screenshot` + tool routing first), then proceed to **Phase 3 (Everyday Capability & Multi-Monitor)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-24 — Phase 3: Everyday Capability & Multi-Monitor
+
+### Status
+- `Done` (All Phase 3 deliverables implemented with unit tests; Python, TypeScript, and Cargo checks all pass.)
+
+### Done
+- **3.1 Everyday Utility Tools (`agent/src/deskai/safety.py`, `agent/src/deskai/tools/system.py`, `agent/src/deskai/tools/desktop.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/prompt.py`):**
+  - **Clipboard (`clipboard_read`, `clipboard_write`):** Replaced `get_clipboard`/`set_clipboard` with `clipboard_read` (returns `Result(text[:4000], untrusted=True)`) and `clipboard_write` (saves previous clipboard text to `safety.UNDO` when readable).
+  - **Allowlist-Safe File Search (`find_files`):** Upgraded `find_files(query, folder="", modified_within_days=None, limit=20)` with substring & glob matching, strict `safety.ensure_allowed(...)` enforcement, symlink/private-path skipping via shared `safety.is_private_part()`, `mtime` descending sort, `limit` clamping (max 50), and `Result(..., untrusted=True)`.
+  - **Window Snap & Arrange (`snap_window`):** Added Win32 monitor helpers (`monitor_info_for_window`, `list_monitors`, `compute_snap_rect`) using `MonitorFromWindow`, `GetMonitorInfoW` (`rcWork`), `EnumDisplayMonitors`, and `SetWindowPos` supporting `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`, `center`, `maximize`, and `next_monitor`.
+  - Added Dynamic Island status `LABELS` in `agent.py` for `clipboard_read`, `clipboard_write`, `find_files`, and `snap_window`, and updated `prompt.py`.
+- **3.2 Multi-Monitor Support (`agent/src/deskai/tools/vision.py`, `agent/src/deskai/tools/marks.py`, `app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `app/src/main.ts`, `app/src/styles.css`):**
+  - Updated `vision.capture(monitor="active")` and `screenshot(annotate=True, monitor="active")` to default to the foreground window's monitor (`MonitorFromWindow`), with `"primary"`, `"all"`, and 1-based index options; `_last["left"]`/`_last["top"]` preserve negative offsets for left/above-primary screens.
+  - Updated `marks.py` to validate mark bounds against virtual desktop metrics (`GetSystemMetrics(76..79)`) instead of primary-only dimensions.
+  - Added per-monitor DPI-exact click-through, non-activating (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, `focused(false)`) secondary overlay windows in Tauri (`win::list_monitors`, `win::make_overlay_bounds`, `overlay_bounds` command) so Dynamic Island stays on the primary monitor while `marks` and `ghost` render with exact DPI on whichever monitor they target.
+- **3.3 Guided-Task Auto-Advance & Island Step Progress (`agent/src/deskai/tools/marks.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/index.html`, `app/src/main.ts`, `app/src/styles.css`):**
+  - Added `auto_next: bool = False` to `mark_screen` and wired `_Watcher` click detection to trigger `on_auto_next` after `AUTO_NEXT_SETTLE = 0.6s` (cancelled cleanly by `clear_marks()` / `panic()`), launching a silent-ack continuation turn in `Agent._on_mark_auto_next`.
+  - Added `bus.progress(step, total, label="")` emitting `{"type": "progress", "step": int, "total": int, "label": str}`, emitted from multi-step `_think_and_act` and `_run_skill` (and cleared on `finally`/`panic`).
+  - Added subtle `Step X of Y` progress badge inside the `working` Dynamic Island state in `app/index.html`, `app/src/main.ts`, and `app/src/styles.css` (cleared on `idle` or `total <= 0`).
+- **Tests (`agent/tests/test_utilities.py`):** Added 9 unit tests covering clipboard truncation/untrusted/undo, `find_files` allowlist/private-path/glob/mtime/limit enforcement, `compute_snap_rect` math (including negative-left monitors), multi-monitor `vision._select_monitor` + negative coordinate mapping + `marks` virtual desktop bounds, `_Watcher` auto-advance settle timer, `bus.progress`, and `Agent._on_mark_auto_next`.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (51 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cargo check --manifest-path app/src-tauri/Cargo.toml`: **PASS** (`dev` profile, 0 warnings).
+
+### Missed / Deferred
+- Dynamic hot-plug monitor re-enumeration (plugging/unplugging a secondary monitor while Deskai is already running) is not yet handled; secondary overlays are currently created at app startup.
+- Live multi-monitor hardware verification (secondary overlay DPI alignment, `snap_window(..., "next_monitor")`, and live auto-advance guided walkthrough) has not yet been run on physical multi-monitor hardware.
+- Phase 2 and Phase 3 changes remain uncommitted in the working tree.
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+- Note for `onGhost`: uses explicit `x === -1 && y === -1` sentinel to hide so real negative coordinates on monitors positioned left-and-above primary are not mistakenly hidden.
+
+### Next Recommended Step
+- Review and commit Phase 2 + Phase 3 changes (and optionally live-test multi-monitor overlays & auto-advance), then proceed to **Phase 4 (App UX, Trust & Hardware Verification)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-24 — Phase 4: App UX, Trust & Hardware Verification
+
+### Status
+- `Partial` (4.1 Spotlight quick text-command input and 4.2 Activity History + one-click Undo are implemented and verified by automated checks; 4.3 Live Hardware & Cloud Voice Verification is pending manual execution on physical hardware by the user.)
+
+### Done
+- **4.1 Quick Text-Command Input (`app/command.html`, `app/src/command.css`, `app/src/command.ts`, `app/vite.config.ts`, `app/src-tauri/capabilities/default.json`, `app/src-tauri/Cargo.toml`, `app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `DESIGN.md`):**
+  - Added a `"Type a command… (Ctrl+Alt+Space)"` tray menu item and a global Windows `RegisterHotKey` (`Ctrl+Alt+Space`, `MOD_CONTROL | MOD_ALT | MOD_NOREPEAT`, `VK_SPACE`) listener in `win::watch_command_hotkey`.
+  - Created a compact `520×64` borderless transparent Spotlight-style dark glass command window (`command.html`) positioned centered near the top-third of the primary monitor, with Inter Variable typography, Siri orb indicator, and reduced-motion support.
+  - On `Enter`, sends `{"type": "command", "text": value}` over the authenticated `ws_url` WebSocket and hides immediately via `hide_command` so focus returns to the user's active app before the agent acts. Hides automatically on `Esc` or window blur (`WindowEvent::Focused(false)`).
+  - Registered `command.html` in `app/vite.config.ts` and `"command"` in `app/src-tauri/capabilities/default.json`.
+- **4.2 Activity History & One-Click Undo (`agent/src/deskai/safety.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `app/src/settings.css`, `DESIGN.md`):**
+  - Added unique `id` to `UndoEntry` in `safety.py`, thread-safe `_UNDO_LOCK`, `has_undo(id)`, and `undo_by_id(id)` alongside `pop_undo()`.
+  - Added atomic JSONL persistence (`~/.deskai/history.jsonl`, trimmed to last 50 completed commands) via `record_history`, `load_history` (newest-first, annotated with live `can_undo`), and `mark_history_undone`.
+  - Wired `Agent._command` and `Agent._think_and_act` to record completed commands, tool action traces, summaries, and associated `undo_id`/`undo_label`, pushing live `"history"` updates over `bus.py`.
+  - Wired `get_history` / `history` and `undo` / `undo_result` over `bus.py` in `Agent.on_ui` (and synced voice `"undo"` with `mark_history_undone`).
+  - Added the **Activity** sidebar pane (indigo squircle icon) in Settings matching `DESIGN.md` macOS System Settings style, showing timestamped commands, summaries, expandable `<details>` tool steps, live refresh, and one-click **Undo** with inline status feedback.
+- **Tests (`agent/tests/test_activity_undo.py`):**
+  - Added 4 unit tests covering `UndoEntry` unique IDs, `undo_by_id` success/re-undo/error handling, `history.jsonl` 50-entry trimming and `mark_history_undone`, and `Agent.on_ui` `get_history`/`undo` WebSocket message flows.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (55 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (`dist/command.html`, `dist/settings.html`, `dist/index.html` built cleanly in 206ms).
+- `cargo check --manifest-path app/src-tauri/Cargo.toml`: **PASS** (`dev` profile, 0 warnings).
+
+### Missed / Deferred
+- **4.3 Live Hardware & Cloud Voice Verification:** Requires physical mic/speakers, GPU, and live cloud STT/TTS credentials; guided verification checklist provided to the user.
+- Spotlight command bar shortcut is currently fixed to `Ctrl+Alt+Space` (not yet user-configurable in Settings).
+- Phases 2, 3, and 4 changes remain uncommitted in the working tree.
+
+### Mistakes / Unresolved Issues
+- Initial Python test run hit `ImportError: cannot import name 'DATA_DIR' from '_deskai_local_security.config'` because `test_local_security.py` stubs `deskai.config` with only `settings`; fixed in `safety.py` via `getattr(_config, "DATA_DIR", Path.home() / ".deskai")` and verified all 55 tests pass.
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Complete the **4.3 Live Hardware & Cloud Voice Verification** checklist (and quick live smoke test of Spotlight `Ctrl+Alt+Space` + Settings → Activity → Undo), mark Phase 4 `Done` in `docs/ROADMAP.md`, commit Phases 2–4 cleanly, then proceed to **Phase 5 (Engineering Quality & Distribution)**.

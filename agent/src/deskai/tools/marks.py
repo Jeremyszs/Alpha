@@ -11,7 +11,8 @@ import asyncio
 import ctypes
 import json
 import re
-from typing import Any
+import threading
+from typing import Any, Callable
 
 from .. import brain
 from ..bus import bus
@@ -22,6 +23,42 @@ from .base import COM_POOL, S, tool
 POINT_SIZE = 44  # a point mark becomes a ring this many px wide
 LIFE = 60.0  # seconds before marks fade on their own
 HIT_PAD = 8  # a click this close to a ring counts as clicking it
+AUTO_NEXT_SETTLE = 0.6  # seconds after clicking a marked control before auto-advancing
+
+# Registered by Agent.run() to trigger a continuation turn when auto_next=True.
+on_auto_next: Callable[[list[dict[str, Any]]], None] | None = None
+_advance_timer: threading.Timer | None = None
+_advance_lock = threading.Lock()
+
+
+def _cancel_advance() -> None:
+    global _advance_timer
+    with _advance_lock:
+        if _advance_timer is not None:
+            _advance_timer.cancel()
+            _advance_timer = None
+
+
+def _schedule_advance(
+    clicked: list[dict[str, Any]],
+    callback: Callable[[list[dict[str, Any]]], None],
+    delay: float = AUTO_NEXT_SETTLE,
+) -> None:
+    global _advance_timer
+
+    def _fire() -> None:
+        global _advance_timer
+        with _advance_lock:
+            _advance_timer = None
+        callback(clicked)
+
+    with _advance_lock:
+        if _advance_timer is not None:
+            _advance_timer.cancel()
+        timer = threading.Timer(delay, _fire)
+        timer.daemon = True
+        _advance_timer = timer
+        timer.start()
 
 
 class _Watcher:
@@ -34,10 +71,19 @@ class _Watcher:
     - Nothing happens for LIFE seconds: all go.
     """
 
-    def __init__(self, items: list[dict[str, Any]]) -> None:
-        import threading
-
+    def __init__(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        auto_next: bool = False,
+        on_advance: Callable[[list[dict[str, Any]]], None] | None = None,
+        start_thread: bool = True,
+    ) -> None:
+        self.items = {m["id"]: m for m in items}
         self.boxes = {m["id"]: (m["x"], m["y"], m["w"], m["h"]) for m in items}
+        self.auto_next = auto_next
+        self.on_advance = on_advance
+        self._advanced = False
         user32 = ctypes.windll.user32
         user32.WindowFromPoint.restype = ctypes.c_void_p
         user32.GetAncestor.restype = ctypes.c_void_p
@@ -51,7 +97,8 @@ class _Watcher:
         self.allowed = set(self.windows) | ({fg} if fg else set())
         self.stop = threading.Event()
         self.listener = None
-        threading.Thread(target=self._run, name="marks-watch", daemon=True).start()
+        if start_thread:
+            threading.Thread(target=self._run, name="marks-watch", daemon=True).start()
 
     def _remove(self, ids: list[int]) -> None:
         for i in ids:
@@ -67,7 +114,11 @@ class _Watcher:
         hit = [i for i, (bx, by, bw, bh) in self.boxes.items()
                if bx - HIT_PAD <= x <= bx + bw + HIT_PAD and by - HIT_PAD <= y <= by + bh + HIT_PAD]
         if hit:
+            clicked = [self.items[i] for i in hit if i in self.items]
             self._remove(hit)
+            if self.auto_next and self.on_advance and not self._advanced and not self.boxes:
+                self._advanced = True
+                _schedule_advance(clicked, self.on_advance)
         else:
             # a click on some other window counts as moving on; the poll below
             # sees the focus change, so nothing else to do here
@@ -140,15 +191,22 @@ def _is_shell(hwnd: int) -> bool:
 
 def _stop_watch() -> None:
     global _watch
+    _cancel_advance()
     if _watch:
         _watch.close()
         _watch = None
 
 
-def _primary() -> tuple[int, int]:
-    """Primary monitor size in physical px (the process is per-monitor DPI aware)."""
+def _virtual_desktop() -> tuple[int, int, int, int]:
+    """Virtual desktop bounds (left, top, width, height) in physical px across all monitors."""
     user32 = ctypes.windll.user32
-    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    vx = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+    vy = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+    vw = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+    vh = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+    if vw <= 0 or vh <= 0:
+        return 0, 0, int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+    return vx, vy, vw, vh
 
 
 def _uia_box(idx: int) -> tuple[int, int, int, int]:
@@ -197,7 +255,7 @@ async def _place(m: dict[str, Any]) -> tuple[int, int, int, int]:
 
 
 MARK = {"type": "object", "properties": {
-    "id": S("Control number from ui_inspect (most accurate)", "integer"),
+    "id": S("Control number from ui_inspect or an annotated screenshot (most accurate)", "integer"),
     "x": S("Left of a box, or a point, in last screenshot px", "number"),
     "y": S("Top of a box, or a point, in last screenshot px", "number"),
     "w": S("Box width in screenshot px; omit for a point", "number"),
@@ -212,9 +270,11 @@ MARK = {"type": "object", "properties": {
 @tool("mark_screen", "Draw rings, step numbers and notes on the user's screen to show them "
       "something. Replaces earlier marks. Use for 'show me', step-by-step help, and pointing out "
       "what is missing or wrong.",
-      {"marks": S("Things to mark", "array", items=MARK)}, ["marks"])
-async def mark_screen(marks: list[dict[str, Any]]) -> str:
-    sw, sh = _primary()
+      {"marks": S("Things to mark", "array", items=MARK),
+       "auto_next": S("In a multi-step teaching walkthrough, automatically inspect and mark the next step after the user clicks the marked control (default false)", "boolean")},
+      ["marks"], group="marks")
+async def mark_screen(marks: list[dict[str, Any]], auto_next: bool = False) -> str:
+    vx, vy, vw, vh = _virtual_desktop()
     items: list[dict[str, Any]] = []
     done: list[str] = []
     failed: list[str] = []
@@ -225,8 +285,8 @@ async def mark_screen(marks: list[dict[str, Any]]) -> str:
         except Exception as exc:  # noqa: BLE001
             failed.append(f"{name} ({exc})")
             continue
-        if x + w <= 0 or y + h <= 0 or x >= sw or y >= sh:
-            failed.append(f"{name} (its window is minimized or off the main screen; bring it up first)")
+        if x + w <= vx or y + h <= vy or x >= vx + vw or y >= vy + vh:
+            failed.append(f"{name} (its window is minimized or off screen; bring it up first)")
             continue
         items.append({"id": i, "x": x, "y": y, "w": w, "h": h,
                       "label": str(m.get("label") or "")[:4],
@@ -237,14 +297,19 @@ async def mark_screen(marks: list[dict[str, Any]]) -> str:
     _stop_watch()
     bus.emit("marks", items=items)
     if items:
-        _watch = _Watcher(items)
+        has_point = any(m["tone"] == "point" for m in items)
+        _watch = _Watcher(
+            items,
+            auto_next=bool(auto_next and has_point),
+            on_advance=on_auto_next,
+        )
     out = f"Marked: {', '.join(done)}." if done else "Nothing marked."
     if failed:
         out += f" Could not mark: {'; '.join(failed)}."
     return out
 
 
-@tool("clear_marks", "Remove the marks from the user's screen.")
+@tool("clear_marks", "Remove the marks from the user's screen.", group="marks")
 def clear_marks() -> str:
     _stop_watch()
     bus.emit("marks", items=[])

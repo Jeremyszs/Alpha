@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Deskai Command</title>
+    <link rel="stylesheet" href="/src/command.css" />
+  </head>
+  <body>
+    <form class="bar" id="form" autocomplete="off">
+      <span class="orb" aria-hidden="true"></span>
+      <input
+        id="input"
+        class="input"
+        type="text"
+        placeholder="Ask Deskai anything…"
+        aria-label="Type a command for Deskai"
+        spellcheck="false"
+        autofocus
+      />
+      <span class="hint" id="hint" aria-hidden="true"><kbd>↵</kbd></span>
+    </form>
+    <script type="module" src="/src/command.ts"></script>
+  </body>
+</html>

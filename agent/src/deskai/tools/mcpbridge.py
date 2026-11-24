@@ -75,6 +75,7 @@ def _wrap(server: str, session: Any, t: Any, safe: bool) -> Tool:
         fn=call,
         rung=1,
         risk=None if safe else (lambda args, n=t.name, s=server: f"Run {n} from {s}?"),
+        group="mcp",
     )
 
 

@@ -54,6 +54,10 @@ body {
 
 /* ---------- stage ---------- */
 
+body[data-role="monitor"] .stage {
+  display: none;
+}
+
 .stage {
   position: fixed;
   top: 10px;
@@ -235,7 +239,7 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
 }
 
 .wave,
-.line,
+.line-row,
 .ask {
   position: absolute;
   inset: 0;
@@ -254,8 +258,15 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   height: 100%;
 }
 
+.line-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .line {
-  padding-top: 10px;
+  flex: 1;
+  min-width: 0;
   font-size: 15px;
   line-height: 20px;
   font-weight: 560;
@@ -265,11 +276,30 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   text-overflow: ellipsis;
 }
 
+.progress {
+  flex: none;
+  display: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.006em;
+  color: var(--label-2);
+  background: rgb(255 255 255 / 0.08);
+  white-space: nowrap;
+}
+
+.progress.on {
+  display: inline-block;
+}
+
 .pill[data-state="listening"] .wave,
-.pill[data-state="working"] .line,
-.pill[data-state="speaking"] .line,
-.pill[data-state="done"] .line,
-.pill[data-state="stopped"] .line,
+.pill[data-state="working"] .line-row,
+.pill[data-state="speaking"] .line-row,
+.pill[data-state="done"] .line-row,
+.pill[data-state="stopped"] .line-row,
 .pill[data-state="confirm"] .ask {
   opacity: 1;
   filter: blur(0);

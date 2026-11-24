@@ -8,10 +8,17 @@ Agent -> UI messages (JSON):
   {"type": "glow", "on": bool}               agent is driving the machine
   {"type": "marks", "items": [{x, y, w, h, label, note, tone}]}
                                              rings drawn on screen, physical px; [] clears them
+  {"type": "progress", "step": int, "total": int, "label": str}
+                                             step progress shown inside the working island; total=0 clears it
+  {"type": "history", "items": [dict]}       recent completed commands for Settings -> Activity
+  {"type": "undo_result", "id": str, "ok": bool, "message": str}
+                                             result of a one-click Undo request
 
 UI -> agent messages:
   {"type": "panic"}                          stop everything
-  {"type": "command", "text": str}           typed command (tray / dev)
+  {"type": "command", "text": str}           typed command (tray / Spotlight / dev)
+  {"type": "get_history"}                    request recent Activity history
+  {"type": "undo", "id": str}                trigger one-click Undo by undo_id (or latest if empty)
 
 Only clients that know the token can connect, and browser origins are refused,
 so a web page cannot drive the agent through localhost.
@@ -76,6 +83,9 @@ class Bus:
 
     def state(self, state: str, text: str = "") -> None:
         self.emit("state", state=state, text=text)
+
+    def progress(self, step: int, total: int, label: str = "") -> None:
+        self.emit("progress", step=int(step), total=int(total), label=label)
 
     # -- server -----------------------------------------------------------
     def _check(self, conn: ServerConnection, request: Request) -> Response | None:
