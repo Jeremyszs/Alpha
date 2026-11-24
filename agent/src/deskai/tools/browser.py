@@ -278,16 +278,17 @@ def _target(url: str, search: str) -> str:
     return target
 
 
-@tool("browser_open", "Open an HTTP(S) URL or search in Chrome (reusing the active tab, or new_tab=true).",
+@tool("browser_open", "Open an HTTP(S) URL or search in Chrome in a new tab by default (set new_tab=false only if asked to replace the current tab).",
       {"url": S("URL to open"), "search": S("Search terms instead of a URL"),
-       "new_tab": S("Open in a new tab", "boolean")}, rung=1, drives_ui=True, group="browser")
-async def browser_open(url: str = "", search: str = "", new_tab: bool = False) -> str:
+       "new_tab": S("Open in a new tab (default true; set false only to replace the current tab)", "boolean")},
+      rung=1, drives_ui=True, group="browser")
+async def browser_open(url: str = "", search: str = "", new_tab: bool = True) -> str:
     if type(new_tab) is not bool:
         raise ValueError("new_tab must be a boolean.")
     target = _target(url, search)
     if bridge.connected:
         await bridge.call("open", url=target, newTab=new_tab)
-        return "Opened URL in Chrome."
+        return "Opened URL in a new Chrome tab." if new_tab else "Opened URL in the current Chrome tab."
     await asyncio.to_thread(os.startfile, target)
     return "Asked the default browser to open the URL. No existing tab was controlled by Deskai."
 

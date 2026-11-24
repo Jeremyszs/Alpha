@@ -242,11 +242,17 @@ async function handle(msg, listedTabs) {
       if (!["http:", "https:"].includes(url.protocol) || /[\x00-\x20\x7f-\x9f]/.test(msg.url)) {
         throw new Error("Only HTTP and HTTPS URLs without raw whitespace or controls are supported.");
       }
-      if (msg.newTab === true) {
-        await chrome.tabs.create({ url: url.href, active: true });
+      if (msg.newTab !== false) {
+        const created = await chrome.tabs.create({ url: url.href, active: true });
+        if (created?.windowId) {
+          await chrome.windows.update(created.windowId, { focused: true }).catch(() => {});
+        }
       } else {
         const tab = await activeTab();
         await chrome.tabs.update(tab.id, { url: url.href, active: true });
+        if (tab?.windowId) {
+          await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        }
       }
       return {};
     }

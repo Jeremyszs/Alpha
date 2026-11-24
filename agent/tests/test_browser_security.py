@@ -100,6 +100,18 @@ class BrowserSecurityTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "control characters"):
             await browser.browser_open(url="https://example.invalid/\t")
 
+    async def test_browser_open_defaults_to_new_tab(self):
+        peer = browser.Bridge()
+        peer.ws = object()
+        with (patch.object(browser, "bridge", peer),
+              patch.object(peer, "call", new=AsyncMock(return_value={})) as call):
+            res_default = await browser.browser_open(url="https://example.com")
+            res_replace = await browser.browser_open(url="https://example.com", new_tab=False)
+        self.assertIn("new Chrome tab", res_default)
+        self.assertIn("current Chrome tab", res_replace)
+        self.assertEqual(call.await_args_list[0].kwargs, {"url": "https://example.com", "newTab": True})
+        self.assertEqual(call.await_args_list[1].kwargs, {"url": "https://example.com", "newTab": False})
+
     async def test_indexed_close_has_no_unpaired_fallback(self):
         with patch.object(browser, "bridge", browser.Bridge()):
             with self.assertRaisesRegex(RuntimeError, "needs the Deskai Bridge"):
