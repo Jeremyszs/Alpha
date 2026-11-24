@@ -22,6 +22,9 @@ Agent -> UI messages (JSON):
                                              result of a Settings workflow CRUD/run action
   {"type": "workflow_chat_reply", "id": str, "role": "assistant", "text": str, "tools": [str], "ok": bool}
                                              reply from the scoped Workflow Assistant chat
+  {"type": "memory", "items": [dict]}        saved personal memories for Settings -> Memory
+  {"type": "memory_result", "ok": bool, "action": str, "message": str}
+                                             result of a Settings memory save/delete action
 
 UI -> agent messages:
   {"type": "panic"}                          stop everything
@@ -38,6 +41,10 @@ UI -> agent messages:
                                              run a saved workflow adaptively via the agent loop
   {"type": "workflow_chat", "text": str, "reset": bool?}
                                              scoped Workflow Assistant text chat message
+  {"type": "get_memory"}                     request saved personal memories
+  {"type": "save_memory", "id": str?, "key": str, "value": str, "category": str?}
+                                             create or update a personal memory entry from Settings
+  {"type": "delete_memory", "id": str}       delete a personal memory entry from Settings
 
 Only clients that know the token can connect, and browser origins are refused,
 so a web page cannot drive the agent through localhost.

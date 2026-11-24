@@ -23,6 +23,7 @@ const ICONS = {
   listening: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
   privacy: '<path d="M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
   workflows: '<rect x="3.5" y="4" width="6.5" height="5" rx="1.5"/><rect x="14" y="4" width="6.5" height="5" rx="1.5"/><rect x="8.75" y="15" width="6.5" height="5" rx="1.5"/><path d="M10 6.5h4M12 6.5V15"/>',
+  memory: '<path d="M6.5 4.5h11a1.5 1.5 0 0 1 1.5 1.5v13.5l-7-4-7 4V6a1.5 1.5 0 0 1 1.5-1.5z"/>',
   activity: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
 };
@@ -121,6 +122,13 @@ const PAGES: Page[] = [
     ],
   },
   {
+    id: "memory", title: "Memory", blurb: "Personal facts, preferences, and aliases Deskai remembers.", tint: "#34c759", icon: ICONS.memory,
+    groups: [
+      { title: "Personal memory", note: "Say “remember that…” or “forget…” anytime, or manage entries directly here.", fields: [{ kind: "custom", id: "memory-controls" }] },
+      { title: "Saved facts & aliases", note: "Stored locally in ~/.deskai/memory.json (up to 100 entries). Injected as untrusted reference data so your preferences and aliases stay available without breaking prompt caching.", fields: [{ kind: "custom", id: "memory-list" }] },
+    ],
+  },
+  {
     id: "activity", title: "Activity", blurb: "Recent commands, steps taken, and one-click undo.", tint: "#5856d6", icon: ICONS.activity,
     groups: [
       { title: "Recent commands", note: "The last 50 completed commands are saved locally. One-click Undo is available for reversible actions from this session.", fields: [{ kind: "custom", id: "activity" }] },
@@ -169,6 +177,10 @@ type WorkflowEditorState = {
   steps: WorkflowStep[];
 };
 type WorkflowChatMsg = { role: "user" | "assistant"; text: string; tools?: string[]; ok?: boolean };
+type MemoryItem = { id: string; key: string; value: string; category: string; updated_at: string };
+type MemoryEditorState = { mode: "create" | "edit"; id: string | null; key: string; value: string; category: string };
+
+const MEMORY_CATEGORIES = ["general", "alias", "preference", "path", "contact", "app"];
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 let saved: Values = {};
@@ -191,6 +203,10 @@ let wfChatBusy = false;
 let wfChatMessages: WorkflowChatMsg[] = [];
 let wfChatDraft = "";
 let wfChatReqSeq = 0;
+let memoryItems: MemoryItem[] | null = null;
+let memNotice: { ok: boolean; message: string } | null = null;
+let memEditor: MemoryEditorState | null = null;
+let memFilter = "";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const nav = $<HTMLUListElement>("nav");
@@ -413,6 +429,30 @@ function customHtml(id: string): string {
     }).join("");
     return `${header}${notice}${rows}`;
   }
+  if (id === "memory-controls") {
+    const notice = memNotice
+      ? `<div class="row"><div class="activity-notice" style="flex:1"><span class="badge ${memNotice.ok ? "ok" : "bad"}">${memNotice.ok ? CHECK : CROSS}</span><span>${esc(memNotice.message)}</span></div></div>`
+      : "";
+    const toolbar = `<div class="row">
+      ${labelHtml("Facts & aliases", "Add personal paths, preferences, contacts, or shortcuts Deskai should remember.")}
+      <div class="row-control">
+        <button class="btn btn-small btn-primary" type="button" data-action="mem-new">Add Fact</button>
+        <button class="btn btn-small" type="button" data-action="refresh-memory" ${socket ? "" : "disabled"}>Refresh</button>
+      </div>
+    </div>`;
+    const editorHtml = memEditor ? renderMemoryEditor(memEditor) : "";
+    return `${toolbar}${notice}${editorHtml}`;
+  }
+  if (id === "memory-list") {
+    const countLabel = memoryItems === null
+      ? (socket ? "Loading…" : "Start the assistant to view saved memories")
+      : `${memoryItems.length} of 100 ${memoryItems.length === 1 ? "entry" : "entries"}`;
+    const filterBar = `<div class="row mem-filter-row">
+      <input class="field" id="mem-filter" value="${esc(memFilter)}" placeholder="Filter by key, value, or category…" style="flex:1;width:auto" spellcheck="false">
+      <small class="empty">${esc(countLabel)}</small>
+    </div>`;
+    return `${filterBar}<div id="mem-rows">${renderMemoryRows()}</div>`;
+  }
   if (id === "folderlinks") {
     return [["data", "Logs and data", "Log file, Chrome profile, trash"], ["skills", "Skills and app guides", "What the assistant has learned"], ["env", "Settings file", "The .env this window edits"]]
       .map(([k, name, hint]) => `<div class="row">${labelHtml(name, hint)}<div class="row-control"><button class="btn btn-small" type="button" data-open="${k}">Show in Explorer</button></div></div>`).join("");
@@ -486,6 +526,61 @@ function renderWorkflowEditor(ed: WorkflowEditorState): string {
   </div>`;
 }
 
+function renderMemoryEditor(ed: MemoryEditorState): string {
+  const title = ed.mode === "edit" ? `Edit “${ed.key || "Memory"}”` : "Add Memory";
+  const cats = MEMORY_CATEGORIES.includes(ed.category)
+    ? MEMORY_CATEGORIES
+    : [...MEMORY_CATEGORIES, ed.category];
+  return `<div class="row stack mem-editor">
+    <div class="wf-chat-head">
+      <div class="row-label"><span>${esc(title)}</span></div>
+      <div class="row-control">
+        <button class="btn btn-small" type="button" data-action="mem-ed-cancel">Cancel</button>
+        <button class="btn btn-small btn-primary" type="button" data-action="mem-ed-save" ${socket ? "" : "disabled"}>Save</button>
+      </div>
+    </div>
+    <div class="mem-ed-grid">
+      <label class="wf-ed-field"><span>Key / Alias</span><input class="field" id="mem-ed-key" data-mem-field="key" value="${esc(ed.key)}" placeholder="e.g. work folder, favorite browser"></label>
+      <label class="wf-ed-field"><span>Category</span><select class="select" data-mem-field="category">
+        ${cats.map((c) => `<option value="${esc(c)}" ${ed.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+      </select></label>
+    </div>
+    <label class="wf-ed-field"><span>Value</span><input class="field" id="mem-ed-value" data-mem-field="value" value="${esc(ed.value)}" placeholder="e.g. C:\\Users\\you\\Projects\\acme"></label>
+  </div>`;
+}
+
+function renderMemoryRows(): string {
+  if (memoryItems === null) {
+    return `<div class="row"><small class="empty">${socket ? "Loading saved memories…" : "Start the assistant to manage personal memory."}</small></div>`;
+  }
+  if (memoryItems.length === 0) {
+    return `<div class="row"><small class="empty">No memories saved yet. Say “remember that…” or click Add Fact above.</small></div>`;
+  }
+  const q = memFilter.trim().toLowerCase();
+  const visible = q
+    ? memoryItems.filter((m) =>
+        m.key.toLowerCase().includes(q)
+        || m.value.toLowerCase().includes(q)
+        || m.category.toLowerCase().includes(q))
+    : memoryItems;
+  if (visible.length === 0) {
+    return `<div class="row"><small class="empty">No memories match “${esc(memFilter.trim())}”.</small></div>`;
+  }
+  return visible.map((m) => `<div class="row mem-item">
+    <div class="mem-main">
+      <div class="mem-head">
+        <span class="mem-cat" data-cat="${esc(m.category)}">${esc(m.category)}</span>
+        <span class="mem-key">${esc(m.key)}</span>
+      </div>
+      <p class="mem-value">${esc(m.value)}</p>
+    </div>
+    <div class="row-control">
+      <button class="btn btn-small" type="button" data-mem-edit="${esc(m.id)}">Edit</button>
+      <button class="btn btn-small btn-danger-ghost" type="button" data-mem-delete="${esc(m.id)}" ${socket ? "" : "disabled"}>Delete</button>
+    </div>
+  </div>`).join("");
+}
+
 function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -523,6 +618,7 @@ nav.addEventListener("click", (e) => {
   content.scrollTop = 0;
   if (current === "listening" && mics === null) requestMics();
   if (current === "workflows") requestWorkflows();
+  if (current === "memory") requestMemory();
   if (current === "activity") requestHistory();
 });
 
@@ -531,6 +627,19 @@ content.addEventListener("input", (e) => {
   if (el.id === "wf-chat-input") {
     wfChatDraft = el.value;
     return;
+  }
+  if (el.id === "mem-filter") {
+    memFilter = el.value;
+    const rowsEl = document.getElementById("mem-rows");
+    if (rowsEl) rowsEl.innerHTML = renderMemoryRows();
+    return;
+  }
+  if (memEditor) {
+    const memField = el.dataset.memField as keyof Pick<MemoryEditorState, "key" | "value" | "category"> | undefined;
+    if (memField) {
+      memEditor[memField] = el.value;
+      return;
+    }
   }
   if (wfEditor) {
     const wfField = el.dataset.wfField as keyof Pick<WorkflowEditorState, "name" | "description" | "preconditions" | "params"> | undefined;
@@ -634,6 +743,27 @@ content.addEventListener("click", (e) => {
     render();
     return;
   }
+  const memEdit = t.closest<HTMLButtonElement>("[data-mem-edit]");
+  if (memEdit) {
+    const id = memEdit.dataset.memEdit!;
+    const item = memoryItems?.find((m) => m.id === id);
+    if (item) {
+      memEditor = { mode: "edit", id: item.id, key: item.key, value: item.value, category: item.category };
+      memNotice = null;
+      render();
+      (document.getElementById("mem-ed-key") as HTMLInputElement | null)?.focus();
+    }
+    return;
+  }
+  const memDelete = t.closest<HTMLButtonElement>("[data-mem-delete]");
+  if (memDelete) {
+    const id = memDelete.dataset.memDelete!;
+    const item = memoryItems?.find((m) => m.id === id);
+    if (confirm(`Delete memory “${item?.key ?? id}”?`)) {
+      send({ type: "delete_memory", id });
+    }
+    return;
+  }
   const open = t.closest<HTMLButtonElement>("[data-open]");
   if (open && inTauri) return void call("open_folder", { which: open.dataset.open });
   const action = t.closest<HTMLButtonElement>("[data-action]")?.dataset.action;
@@ -649,6 +779,18 @@ content.addEventListener("click", (e) => {
     requestHistory();
   } else if (action === "refresh-workflows") {
     requestWorkflows();
+  } else if (action === "refresh-memory") {
+    requestMemory();
+  } else if (action === "mem-new") {
+    memEditor = { mode: "create", id: null, key: "", value: "", category: "general" };
+    memNotice = null;
+    render();
+    (document.getElementById("mem-ed-key") as HTMLInputElement | null)?.focus();
+  } else if (action === "mem-ed-cancel") {
+    memEditor = null;
+    render();
+  } else if (action === "mem-ed-save" && memEditor) {
+    saveMemoryEditor();
   } else if (action === "wf-record-start") {
     wfNotice = null;
     send({ type: "workflow_record_start" });
@@ -736,6 +878,9 @@ content.addEventListener("keydown", (e) => {
   } else if (e.key === "Enter" && (e.target as HTMLElement).id === "wf-chat-input") {
     e.preventDefault();
     sendWorkflowChat();
+  } else if (e.key === "Enter" && ((e.target as HTMLElement).id === "mem-ed-key" || (e.target as HTMLElement).id === "mem-ed-value")) {
+    e.preventDefault();
+    saveMemoryEditor();
   }
 });
 
@@ -790,6 +935,38 @@ function requestWorkflows() {
   send({ type: "get_workflows" });
 }
 
+function requestMemory() {
+  if (!socket) return;
+  send({ type: "get_memory" });
+}
+
+function saveMemoryEditor() {
+  if (!memEditor) return;
+  const key = memEditor.key.trim();
+  const value = memEditor.value.trim();
+  if (!key) {
+    memNotice = { ok: false, message: "Please enter a key or alias before saving." };
+    render();
+    (document.getElementById("mem-ed-key") as HTMLInputElement | null)?.focus();
+    return;
+  }
+  if (!value) {
+    memNotice = { ok: false, message: "Please enter a value before saving." };
+    render();
+    (document.getElementById("mem-ed-value") as HTMLInputElement | null)?.focus();
+    return;
+  }
+  send({
+    type: "save_memory",
+    id: memEditor.id ?? "",
+    key,
+    value,
+    category: memEditor.category || "general",
+  });
+  memEditor = null;
+  render();
+}
+
 function sendWorkflowChat() {
   const text = wfChatDraft.trim();
   if (!text || wfChatBusy || !socket) return;
@@ -818,6 +995,7 @@ async function connect() {
     setStatus(true);
     if (current === "listening") requestMics();
     else if (current === "workflows") requestWorkflows();
+    else if (current === "memory") requestMemory();
     else if (current === "activity") requestHistory();
     else render();
   };
@@ -882,6 +1060,12 @@ async function connect() {
     } else if (msg.type === "workflow_result") {
       wfNotice = { ok: !!msg.ok, message: String(msg.message || "") };
       if (current === "workflows") render();
+    } else if (msg.type === "memory") {
+      memoryItems = Array.isArray(msg.items) ? msg.items : [];
+      if (current === "memory") render();
+    } else if (msg.type === "memory_result") {
+      memNotice = { ok: !!msg.ok, message: String(msg.message || "") };
+      if (current === "memory") render();
     } else if (msg.type === "workflow_chat_reply") {
       wfChatBusy = false;
       wfChatMessages.push({
@@ -932,6 +1116,10 @@ async function load() {
           { goal: "Open ChatGPT app", preferred_rung: "tool", fallback_hint: "" },
         ],
       },
+    ];
+    memoryItems = [
+      { id: "m1", key: "work folder", value: "C:\\Users\\you\\Projects\\acme", category: "alias", updated_at: new Date().toISOString() },
+      { id: "m2", key: "preferred browser", value: "Google Chrome", category: "preference", updated_at: new Date().toISOString() },
     ];
     setStatus(true);
     const page = new URLSearchParams(location.search).get("page");

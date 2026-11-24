@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from . import brain, prompt
+from . import memory as mem_mod
 from . import workflows as wf_mod
 from .audio import mics
 from .audio.bargein import BargeIn
@@ -57,6 +58,8 @@ LABELS = {
     "start_workflow_recording": "Starting workflow recording", "stop_workflow_recording": "Distilling recorded workflow",
     "save_workflow": "Saving workflow {name}", "delete_workflow": "Deleting workflow {name}",
     "run_workflow": "Running workflow {name}",
+    "remember_fact": "Remembering {key}", "forget_fact": "Forgetting {key}",
+    "list_memories": "Checking personal memory",
 }
 
 WORKFLOW_CHAT_TOOLS = frozenset({
@@ -502,6 +505,36 @@ class Agent:
                 if chat_text:
                     reply = await self._workflow_chat(chat_text)
                     bus.emit("workflow_chat_reply", id=req_id, role="assistant", **reply)
+        elif kind == "get_memory":
+            items = await asyncio.to_thread(mem_mod.list_memories)
+            bus.emit("memory", items=items)
+        elif kind == "save_memory":
+            entry_id = str(msg.get("id") or "").strip() or None
+            key = str(msg.get("key") or "")
+            value = str(msg.get("value") or "")
+            category = str(msg.get("category") or "general")
+            try:
+                saved = await asyncio.to_thread(
+                    mem_mod.save_memory,
+                    key,
+                    value,
+                    category,
+                    entry_id=entry_id,
+                )
+                bus.emit("memory", items=await asyncio.to_thread(mem_mod.list_memories))
+                bus.emit("memory_result", ok=True, action="save",
+                         message=f"Saved “{saved['key']}”.")
+            except Exception as exc:  # noqa: BLE001
+                bus.emit("memory_result", ok=False, action="save", message=str(exc))
+        elif kind == "delete_memory":
+            ident = str(msg.get("id") or msg.get("key") or "").strip()
+            try:
+                removed = await asyncio.to_thread(mem_mod.delete_memory, ident)
+                bus.emit("memory", items=await asyncio.to_thread(mem_mod.list_memories))
+                bus.emit("memory_result", ok=True, action="delete",
+                         message=f"Deleted “{removed['key']}”.")
+            except Exception as exc:  # noqa: BLE001
+                bus.emit("memory_result", ok=False, action="delete", message=str(exc))
 
     def _workflow_chat_schemas(self) -> list[dict[str, Any]]:
         tools = [REGISTRY[name] for name in sorted(WORKFLOW_CHAT_TOOLS) if name in REGISTRY]

@@ -124,7 +124,8 @@ _UI_RE = re.compile(
     re.I,
 )
 _LEARNING_RE = re.compile(
-    r"\b(skill|skills|guide|guides|adapter|macro|shortcut|remember|save this|save how|"
+    r"\b(skill|skills|guide|guides|adapter|macro|shortcut|remember|forget|memory|memories|"
+    r"alias|aliases|fact|facts|save this|save how|"
     r"workflow|workflows|record|recording|watch me|routine|routines|automate|automation|run)\b",
     re.I,
 )

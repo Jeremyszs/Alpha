@@ -340,3 +340,41 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 8 (Personal Memory & Aliases)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-24 — Phase 8: Personal Memory & Aliases
+
+### Status
+- `Done` (Atomic JSON memory persistence, `remember_fact` / `forget_fact` / `list_memories` tools in `learning` group, cache-friendly `Personal memory` static-prefix prompt injection with `escape_untrusted`, Settings → Memory pane over `bus.py`, and unit tests all implemented and verified.)
+
+### Done
+- **Atomic Persistence (`agent/src/deskai/config.py`, `agent/src/deskai/memory.py`):**
+  - Added `MEMORY_FILE = DATA_DIR / "memory.json"` in `config.py` and created `memory.py` with thread-safe atomic `.tmp` + `os.replace` JSON persistence storing `{id, key, value, category, updated_at}`.
+  - Enforced `MAX_MEMORIES = 100` (evicting oldest `updated_at` entries when exceeded), case-insensitive key upsert on save, explicit-id edit with duplicate-key conflict detection, deletion by `id` or case-insensitive `key`, deterministic `(category, key, id)` sorting, and compact `memory_block()` formatting.
+- **Agent Tools & Routing (`agent/src/deskai/tools/memory.py`, `agent/src/deskai/tools/__init__.py`, `agent/src/deskai/tools/base.py`, `agent/src/deskai/agent.py`):**
+  - Registered `remember_fact`, `forget_fact`, and `list_memories` in the `learning` tool group (`list_memories` returns `Result(..., untrusted=True)`), broadcasting live `"memory"` updates over `bus.py` on mutations.
+  - Expanded `_LEARNING_RE` routing keywords (`forget`, `memory`, `memories`, `alias`, `aliases`, `fact`, `facts`) and added Dynamic Island `LABELS` in `agent.py`.
+- **Cache-Friendly Prompt Injection (`agent/src/deskai/prompt.py`):**
+  - Injected compact `Personal memory:` block right after `Environment` inside the static prefix, wrapped with `escape_untrusted(memory_block())` inside `<untrusted>...</untrusted>` so prompt caching stays byte-identical across turns when memory hasn't changed.
+  - Added concise `Personal memory` usage guidance to `BASE`.
+- **Bus CRUD & Settings → Memory Pane (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/settings.ts`, `app/src/settings.css`):**
+  - Wired `get_memory`, `save_memory`, and `delete_memory` UI→agent messages and `memory` / `memory_result` agent→UI responses.
+  - Added macOS System Settings-style **Memory** sidebar pane (`#34c759` squircle icon) with live search filter, category badges (`general`, `alias`, `preference`, `path`, `contact`, `app`), Add/Edit inline editor, and Delete confirmation.
+- **Tests (`agent/tests/test_memory.py`):**
+  - Added 4 unit tests covering atomic CRUD/upsert/conflict/100-entry cap, `learning` group routing + `untrusted=True` reads, prompt static-prefix byte-identical cache stability + `</untrusted>` escaping, and `Agent.on_ui` bus CRUD flows.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (86 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 88 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 213ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live voice end-to-end smoke test of `"remember that..."` / `"forget..."` against a live LLM endpoint (covered deterministically by unit tests).
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 9 (Dynamic Monitor Hot-Plug & Custom Hotkeys)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.

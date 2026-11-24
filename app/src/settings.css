@@ -1194,6 +1194,96 @@ body {
   width: 100%;
 }
 
+/* personal memory pane */
+.mem-editor {
+  gap: 10px;
+}
+
+.mem-ed-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 10px;
+}
+
+.mem-ed-grid .select {
+  width: 100%;
+}
+
+.mem-filter-row {
+  gap: 10px;
+}
+
+.mem-item {
+  align-items: flex-start;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.mem-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.mem-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.mem-key {
+  font-weight: 560;
+  color: var(--label);
+  word-break: break-word;
+}
+
+.mem-cat {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  background: var(--fill);
+  color: var(--label-2);
+}
+
+.mem-cat[data-cat="alias"] {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
+.mem-cat[data-cat="preference"] {
+  color: #af52de;
+  background: color-mix(in oklab, #af52de 15%, transparent);
+}
+
+.mem-cat[data-cat="path"] {
+  color: var(--green);
+  background: color-mix(in oklab, var(--green) 16%, transparent);
+}
+
+.mem-cat[data-cat="contact"] {
+  color: var(--orange);
+  background: color-mix(in oklab, var(--orange) 16%, transparent);
+}
+
+.mem-cat[data-cat="app"] {
+  color: #30b0c7;
+  background: color-mix(in oklab, #30b0c7 18%, transparent);
+}
+
+.mem-value {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--label-2);
+  word-break: break-word;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wf-rec-dot {
     animation: none;
