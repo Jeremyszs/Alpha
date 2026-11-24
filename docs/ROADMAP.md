@@ -12,7 +12,7 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 1 | Show me (screen marks) + Security & Chrome Pairing | `Done` | 2026-11-24 |
 | Phase 2 | Accuracy, Latency & Cost | `Done` | 2026-11-24 |
 | Phase 3 | Everyday Capability & Multi-Monitor | `Done` | 2026-11-24 |
-| Phase 4 | App UX, Trust & Hardware Verification | `Partial` | 2026-11-24 |
+| Phase 4 | App UX, Trust & Hardware Verification | `Done` | 2026-11-24 |
 | Phase 5 | Engineering Quality & Distribution | `Not Started` | 2026-11-23 |
 | Phase 6 | True Streaming Voice & Low-Latency Pipeline | `Not Started` | 2026-11-24 |
 | Phase 7 | Adaptive Recorded & AI-Authored Workflows | `Not Started` | 2026-11-24 |
@@ -265,7 +265,7 @@ Commit in two clean commits on `main`:
 - **Files:** `app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `app/src/settings.ts`, `agent/src/deskai/config.py`
 - **Spec:**
   1. Listen for `WM_DISPLAYCHANGE` in Rust and dynamically create/close/resize secondary click-through non-activating overlays when monitors are plugged in, unplugged, or rearranged.
-  2. Make Spotlight (`Ctrl+Alt+Space`) and Panic shortcuts configurable in `.env` / Settings → General, re-registering `RegisterHotKey` live with conflict feedback.
+  2. Make Spotlight (`Ctrl+Shift+Space`) and Panic shortcuts configurable in `.env` / Settings → General, re-registering `RegisterHotKey` live with conflict feedback.
 
 ---
 

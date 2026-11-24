@@ -7,6 +7,7 @@ const input = document.getElementById("input") as HTMLInputElement;
 let socket: WebSocket | null = null;
 let queuedCommand: string | null = null;
 let reconnectTimer: number | null = null;
+let openedAt = 0;
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -21,6 +22,7 @@ function hideWindow() {
 }
 
 function focusInput() {
+  openedAt = performance.now();
   input.value = "";
   input.focus();
   input.select();
@@ -100,6 +102,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("blur", () => {
+  if (performance.now() - openedAt < 250) return;
   hideWindow();
 });
 

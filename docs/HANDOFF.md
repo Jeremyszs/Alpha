@@ -228,3 +228,42 @@
 
 ### Next Recommended Step
 - Complete the **4.3 Live Hardware & Cloud Voice Verification** checklist (and quick live smoke test of Spotlight `Ctrl+Alt+Space` + Settings → Activity → Undo), mark Phase 4 `Done` in `docs/ROADMAP.md`, commit Phases 2–4 cleanly, then proceed to **Phase 5 (Engineering Quality & Distribution)**.
+
+
+---
+
+## 2026-11-24 — Phase 4.3: Live Hardware & Voice Verification + Spotlight Hotkey Fix
+
+### Status
+- `Done` (Phase 4 is now fully verified on live Windows hardware and marked `Done` in `docs/ROADMAP.md`.)
+
+### Done
+- **Spotlight Hotkey & Foreground Focus Fix (`app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `app/src/command.ts`, `DESIGN.md`, `docs/ROADMAP.md`):**
+  - Diagnosed why the `Ctrl+Alt+Space` global hotkey did not open the Spotlight command bar while the tray menu item worked (global hotkey conflict + Windows foreground activation lock + immediate `Focused(false)` / `blur` self-hide race on initial show).
+  - Changed the global hotkey from `Ctrl+Alt+Space` to **`Ctrl+Shift+Space`** (`MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE`) in `win::watch_command_hotkey`, updated the tray menu label (`"Type a command… (Ctrl+Shift+Space)"`), and updated `DESIGN.md` and `docs/ROADMAP.md`.
+  - Added `win::focus_command_window(raw)` (`AttachThreadInput` + `ShowWindow(SW_SHOW)` + `BringWindowToTop` + `SetForegroundWindow`) so Windows reliably transfers foreground focus to the Spotlight bar when invoked from another app via global hotkey.
+  - Added a 250ms open grace window (`CommandOpenedAt` in `lib.rs` and `openedAt` in `command.ts`) so transient `Focused(false)` / `blur` events during focus handoff do not immediately hide the bar.
+- **4.3 Live Hardware & Voice Verification (confirmed passing by user on Windows):**
+  - Spotlight quick command bar (`Ctrl+Shift+Space` + tray item + `Esc`/blur dismiss + `Enter` submit & hide).
+  - Settings → Activity History & one-click Undo.
+  - Local Whisper GPU STT + mic health (`deskai-mics`).
+  - Barge-in interrupting both spoken answers and confirmation prompts.
+  - Wake-word hands-free trigger + 3s silence follow-up window.
+- **Docs Updated:** Marked **Phase 4** as `Done` in `docs/ROADMAP.md` and logged this handoff entry in `docs/HANDOFF.md`.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (62 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 64 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cargo check --manifest-path app/src-tauri/Cargo.toml`: **PASS** (`dev` profile, 0 warnings).
+- Live Windows hardware verification checklist (Spotlight, Activity/Undo, GPU Whisper STT + mic health, Barge-in, Wake-word + 3s silence follow-up): **PASS** (confirmed by user).
+
+### Missed / Deferred
+- Cloud STT/TTS endpoints (`DESKAI_STT_BASE_URL` / `DESKAI_TTS_BASE_URL`) were not configured in `.env` during this session; local voice path was verified live.
+- User-configurable Spotlight/Panic shortcuts remain scheduled for **Phase 9**.
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+- `Ctrl+Shift+Space` can overlap with VS Code's parameter hints shortcut when VS Code is focused (user-selected trade-off; will be customizable in Phase 9).
+
+### Next Recommended Step
+- Proceed to **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`: add `.github/workflows/ci.yml` (5.1) and Windows packaging / first-run onboarding (5.2).

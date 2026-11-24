@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -29,6 +30,8 @@ struct Agent {
 
 #[cfg(windows)]
 struct OverlayBounds(Mutex<HashMap<String, win::MonitorBounds>>);
+
+struct CommandOpenedAt(Mutex<Option<Instant>>);
 
 #[cfg(not(windows))]
 #[derive(Clone, Copy, serde::Serialize)]
@@ -267,6 +270,22 @@ fn command_position(app: &AppHandle, width: f64) -> Option<(f64, f64)> {
     Some((x, y))
 }
 
+fn mark_command_opened(app: &AppHandle) {
+    if let Ok(mut slot) = app.state::<CommandOpenedAt>().0.lock() {
+        *slot = Some(Instant::now());
+    }
+}
+
+fn command_in_open_grace(app: &AppHandle) -> bool {
+    app.state::<CommandOpenedAt>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .map(|t| t.elapsed() < Duration::from_millis(250))
+        .unwrap_or(false)
+}
+
 fn open_command(app: &AppHandle, toggle: bool) {
     const W: f64 = 520.0;
     const H: f64 = 64.0;
@@ -275,14 +294,20 @@ fn open_command(app: &AppHandle, toggle: bool) {
             let _ = w.hide();
             return;
         }
+        mark_command_opened(app);
         if let Some((x, y)) = command_position(app, W) {
             let _ = w.set_position(LogicalPosition::new(x, y));
         }
         let _ = w.show();
+        #[cfg(windows)]
+        if let Ok(raw) = w.hwnd() {
+            win::focus_command_window(raw.0 as isize);
+        }
         let _ = w.set_focus();
         let _ = w.emit("command-open", ());
         return;
     }
+    mark_command_opened(app);
     let mut builder = WebviewWindowBuilder::new(app, "command", WebviewUrl::App("command.html".into()))
         .title("Deskai Command")
         .inner_size(W, H)
@@ -301,11 +326,18 @@ fn open_command(app: &AppHandle, toggle: bool) {
     match builder.build() {
         Ok(w) => {
             let w_blur = w.clone();
+            let app_blur = app.clone();
             w.on_window_event(move |event| {
                 if let WindowEvent::Focused(false) = event {
-                    let _ = w_blur.hide();
+                    if !command_in_open_grace(&app_blur) {
+                        let _ = w_blur.hide();
+                    }
                 }
             });
+            #[cfg(windows)]
+            if let Ok(raw) = w.hwnd() {
+                win::focus_command_window(raw.0 as isize);
+            }
             let _ = w.set_focus();
             let _ = w.emit("command-open", ());
         }
@@ -487,6 +519,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(spawn_agent())
         .manage(OverlayBounds(Mutex::new(HashMap::new())))
+        .manage(CommandOpenedAt(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             ws_url, overlay_bounds, agent_restart, settings_load, settings_save, open_folder, hide_command
         ])
@@ -510,7 +543,7 @@ pub fn run() {
                 watch_monitors(app.handle().clone());
             }
 
-            let type_cmd = MenuItem::with_id(app, "command", "Type a command… (Ctrl+Alt+Space)", true, None::<&str>)?;
+            let type_cmd = MenuItem::with_id(app, "command", "Type a command… (Ctrl+Shift+Space)", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "Stop (Esc Esc)", true, None::<&str>)?;
             let restart = MenuItem::with_id(app, "restart", "Restart Assistant", true, None::<&str>)?;
