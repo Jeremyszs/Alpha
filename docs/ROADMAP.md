@@ -14,6 +14,12 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 3 | Everyday Capability & Multi-Monitor | `Done` | 2026-11-24 |
 | Phase 4 | App UX, Trust & Hardware Verification | `Partial` | 2026-11-24 |
 | Phase 5 | Engineering Quality & Distribution | `Not Started` | 2026-11-23 |
+| Phase 6 | True Streaming Voice & Low-Latency Pipeline | `Not Started` | 2026-11-24 |
+| Phase 7 | Adaptive Recorded & AI-Authored Workflows | `Not Started` | 2026-11-24 |
+| Phase 8 | Personal Memory & Aliases | `Not Started` | 2026-11-24 |
+| Phase 9 | Dynamic Monitor Hot-Plug & Custom Hotkeys | `Not Started` | 2026-11-24 |
+| Phase 10 | Timers, Reminders & Scheduled Workflows | `Not Started` | 2026-11-24 |
+| Phase 11 | Live Window / Screen Watcher | `Not Started` | 2026-11-24 |
 
 ---
 
@@ -210,3 +216,78 @@ Commit in two clean commits on `main`:
   2. Store installed `.env` in `%USERPROFILE%\.deskai\.env` (keeping repo-root `.env` in dev).
   3. Add a guided first-run onboarding flow in Settings (API key + `probe` test → mic check → optional Chrome pairing).
   4. Configure NSIS/WiX installer via `npx tauri build`.
+
+---
+
+## Phase 6: True Streaming Voice & Low-Latency Pipeline
+
+**Goal:** Cut time-to-first-audio and make spoken replies + Dynamic Island captions feel instant (building on existing `brain.think(on_text=...)` and `tts.Speaker`).
+
+- **Files:** `agent/src/deskai/audio/tts.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/main.ts`, `agent/tests/test_streaming_voice.py`
+- **Spec:**
+  1. Stream raw PCM audio chunks from `_Cloud` (`resp.iter_bytes(...)`) directly into `sounddevice` as they arrive instead of buffering the entire sentence first, keeping instant `stop()` cancellation and WAV/fallback handling.
+  2. Upgrade `Sentences` splitting in `agent.py` to avoid false splits on abbreviations/decimals/versions/paths (`Dr.`, `v2.0`, `3.5`, `C:\...`) and flush the first clause on `,` / `:` / `;` once the first buffer exceeds ~80 chars.
+  3. Stream incremental caption updates over `bus.py` so the Dynamic Island renders smooth live captions without stealing focus or jittering.
+
+---
+
+## Phase 7: Adaptive Recorded & AI-Authored Workflows
+
+**Goal:** Flexible, condition-aware saved workflows that can be created either by demonstration ("watch me do this") or by natural-language instruction (voice or in-Settings AI chat), managed in Settings, and executed adaptively by the agent.
+
+- **Files:** `agent/src/deskai/workflows.py`, `agent/src/deskai/tools/workflows.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/prompt.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `app/src/settings.css`, `app/src/main.ts`, `agent/tests/test_workflows.py`
+- **Spec:**
+  1. **Demonstration Recorder:** Start/stop via voice/text (*"record a workflow"* / *"watch me do this"*) or Settings button. Shows a subtle non-activating red recording indicator on the Dynamic Island. Captures clicks (physical coords + UIA control name/role/automation_id on `COM_POOL`), hotkeys, typed text (redacting password fields), foreground app transitions, and active Chrome URL.
+  2. **Semantic Distillation & Naming:** On stop, the LLM distills the sanitized trace into a flexible workflow JSON at `~/.deskai/workflows/<slug>.json` with `name`, `description`, `preconditions` (required apps/URLs), `params`, and `steps` (`goal`, `preferred_rung`: `tool` | `shortcut` | `browser` | `uia` | `click`, `fallback_hint`). Upgrades actions to direct tools/code/shortcuts wherever possible and keeps real clicks only as fallback. Asks the user for a name before saving.
+  3. **Full Agent CRUD (Voice + Text):** Expose `list_workflows`, `get_workflow`, `start_workflow_recording`, `stop_workflow_recording`, `save_workflow` (create or edit/update), `delete_workflow` (with confirmation gate), and `run_workflow` tools (`learning` group). Users can create, edit, or delete workflows purely by speaking/typing (e.g., *"Make a workflow named morning setup: open Chrome, Spotify playing music, Claude app, and ChatGPT app"* or *"Remove ChatGPT from morning setup"*).
+  4. **Flexible Agent Execution:** Running a workflow by name passes the workflow (wrapped as `<untrusted>`) into the agent loop as an adaptive playbook — if an app or website isn't open, the agent opens it first; prefers direct tools/shortcuts, falls back to UIA/vision/real clicks; preserves all confirmation & safety gates.
+  5. **Settings → Workflows Pane + Scoped Workflow Assistant Chat:** Add a macOS System Settings-style **Workflows** tab with Record/Stop, workflow list (preconditions, steps, rung badges), manual rename/edit/delete/Run buttons, **and** a dedicated **"Edit with Deskai"** text chat panel scoped exclusively to workflow management (can only inspect/create/edit/delete workflows — never runs desktop actions without explicit Run) with live workflow list refresh.
+
+---
+
+## Phase 8: Personal Memory & Aliases
+
+**Goal:** Persistent user facts and personal aliases that stay cache-friendly in the system prompt.
+
+- **Files:** `agent/src/deskai/memory.py`, `agent/src/deskai/prompt.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/settings.ts`, `agent/tests/test_memory.py`
+- **Spec:**
+  1. Atomic JSON persistence at `~/.deskai/memory.json` (`{id, key, value, category, updated_at}`).
+  2. `remember_fact`, `forget_fact`, and `list_memories` tools (`learning` group; reads return `Result(..., untrusted=True)`).
+  3. Inject compact `Personal memory` block in the **static prefix** of `prompt.py` (using `escape_untrusted`) right after `Environment` to preserve prompt caching.
+  4. Settings → **Memory** pane for viewing, adding, editing, and deleting facts over `bus.py`.
+
+---
+
+## Phase 9: Dynamic Monitor Hot-Plug & Custom Hotkeys
+
+**Goal:** Zero-restart multi-monitor hot-plug support and user-configurable Spotlight & Panic hotkeys.
+
+- **Files:** `app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `app/src/settings.ts`, `agent/src/deskai/config.py`
+- **Spec:**
+  1. Listen for `WM_DISPLAYCHANGE` in Rust and dynamically create/close/resize secondary click-through non-activating overlays when monitors are plugged in, unplugged, or rearranged.
+  2. Make Spotlight (`Ctrl+Alt+Space`) and Panic shortcuts configurable in `.env` / Settings → General, re-registering `RegisterHotKey` live with conflict feedback.
+
+---
+
+## Phase 10: Timers, Reminders & Scheduled Workflows
+
+**Goal:** Proactive timers, spoken reminders, and recurring scheduled workflows.
+
+- **Files:** `agent/src/deskai/scheduler.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `agent/tests/test_scheduler.py`
+- **Spec:**
+  1. Atomic persistence at `~/.deskai/schedules.json` supporting one-shot timers/reminders and recurring schedules.
+  2. `set_timer`, `schedule_task`, `list_schedules`, and `cancel_schedule` tools.
+  3. Background asyncio loop firing spoken + Dynamic Island notifications or queuing saved workflows (respecting all safety/confirmation gates).
+  4. Settings → **Schedules** pane to view, toggle, or delete active timers and recurring jobs.
+
+---
+
+## Phase 11: Live Window / Screen Watcher
+
+**Goal:** Zero-LLM background monitoring of downloads, builds, renders, or screen conditions.
+
+- **Files:** `agent/src/deskai/tools/watcher.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `agent/tests/test_watcher.py`
+- **Spec:**
+  1. `watch_window(window, condition, mode="stabilize"|"text_match", poll_seconds=4, timeout_minutes=60)` and `stop_watching` tools.
+  2. Local-only polling (0 LLM tokens): UIA text/title match on `COM_POOL`, or lightweight downscaled perceptual hash stabilization.
+  3. Subtle active-watch status on Dynamic Island; cancels cleanly on *"stop watching"* or `Esc Esc` panic; announces completion by voice + Island.
