@@ -18,7 +18,8 @@ import queue
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 import numpy as np
@@ -29,7 +30,10 @@ from ..config import VOICES_DIR, settings
 log = logging.getLogger("deskai.tts")
 
 BLOCK_SECONDS = 0.05  # playback granularity, so stop() is near-instant
+CLOUD_CHUNK_BYTES = 4096  # ~85ms of 24kHz 16-bit mono PCM per network read
 WARM = -1  # queue marker for prewarm requests
+_STREAM_END = object()
+_SAPI_FALLBACK = object()
 
 
 class _Piper:
@@ -59,19 +63,105 @@ class _Cloud:
                              timeout=20, max_retries=0)
         self.rate = settings.tts_sample_rate
 
-    def synth(self, text: str) -> np.ndarray:
+    def stream(
+        self,
+        text: str,
+        cancelled: threading.Event | None = None,
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Yield (float32_samples, sample_rate) chunks as bytes arrive from the endpoint."""
         request = self.client.audio.speech.with_streaming_response.create
         with request(model=settings.tts_model, voice=settings.tts_voice, input=text,
                      response_format=settings.tts_format, speed=settings.tts_speed) as resp:
-            data = b"".join(resp.iter_bytes(8192))
-        if data[:4] == b"RIFF":  # WAV: read its rate, skip the header
-            self.rate = int.from_bytes(data[24:28], "little")
-            idx = data.find(b"data")
-            data = data[idx + 8:] if idx >= 0 else data[44:]
-        elif data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3"):
-            raise RuntimeError("endpoint sent MP3; set DESKAI_TTS_FORMAT=pcm or wav")
-        usable = len(data) - len(data) % 2
-        return np.frombuffer(data[:usable], "<i2").astype(np.float32) / 32768.0
+            header_buf = bytearray()
+            header_parsed = False
+            wav_mode = False
+            leftover = b""
+            rate = self.rate
+
+            for raw in resp.iter_bytes(CLOUD_CHUNK_BYTES):
+                if cancelled is not None and cancelled.is_set():
+                    return
+                if not raw:
+                    continue
+
+                if not header_parsed:
+                    header_buf.extend(raw)
+                    if len(header_buf) >= 3 and (
+                        header_buf[:3] == b"ID3"
+                        or header_buf[:2] in (b"\xff\xfb", b"\xff\xf3")
+                    ):
+                        raise RuntimeError("endpoint sent MP3; set DESKAI_TTS_FORMAT=pcm or wav")
+                    if len(header_buf) < 4:
+                        continue
+                    if header_buf[:4] == b"RIFF":
+                        wav_mode = True
+                        idx = header_buf.find(b"data")
+                        if idx < 0 or len(header_buf) < idx + 8 or len(header_buf) < 28:
+                            if len(header_buf) >= 65536:
+                                rate = int.from_bytes(header_buf[24:28], "little") or self.rate
+                                self.rate = rate
+                                chunk_bytes = bytes(header_buf[44:])
+                                header_buf.clear()
+                                header_parsed = True
+                            else:
+                                continue
+                        else:
+                            rate = int.from_bytes(header_buf[24:28], "little") or self.rate
+                            self.rate = rate
+                            chunk_bytes = bytes(header_buf[idx + 8:])
+                            header_buf.clear()
+                            header_parsed = True
+                    else:
+                        chunk_bytes = bytes(header_buf)
+                        header_buf.clear()
+                        header_parsed = True
+                else:
+                    chunk_bytes = raw
+
+                if leftover:
+                    chunk_bytes = leftover + chunk_bytes
+                    leftover = b""
+                if len(chunk_bytes) % 2:
+                    leftover = chunk_bytes[-1:]
+                    chunk_bytes = chunk_bytes[:-1]
+                if not chunk_bytes:
+                    continue
+                samples = np.frombuffer(chunk_bytes, "<i2").astype(np.float32) / 32768.0
+                if samples.size:
+                    yield samples, rate
+
+            if not header_parsed and header_buf:
+                if header_buf[:3] == b"ID3" or header_buf[:2] in (b"\xff\xfb", b"\xff\xf3"):
+                    raise RuntimeError("endpoint sent MP3; set DESKAI_TTS_FORMAT=pcm or wav")
+                if wav_mode:
+                    if len(header_buf) >= 28:
+                        rate = int.from_bytes(header_buf[24:28], "little") or self.rate
+                        self.rate = rate
+                    idx = header_buf.find(b"data")
+                    tail = bytes(header_buf[idx + 8:]) if idx >= 0 else bytes(header_buf[44:])
+                else:
+                    tail = bytes(header_buf)
+                usable = len(tail) - len(tail) % 2
+                if usable:
+                    samples = np.frombuffer(tail[:usable], "<i2").astype(np.float32) / 32768.0
+                    if samples.size:
+                        yield samples, rate
+
+    def synth(self, text: str) -> np.ndarray:
+        chunks = [samples for samples, _ in self.stream(text)]
+        return np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
+
+
+class _AudioStream:
+    """Thread-safe chunk pipe between a render worker and the playback thread."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        self.queue: queue.Queue[tuple[np.ndarray, int] | object] = queue.Queue()
+        self.cancel = cancel
+
+    def wake(self) -> None:
+        self.cancel.set()
+        self.queue.put(_STREAM_END)
 
 
 class _Sapi:
@@ -97,13 +187,14 @@ class Speaker:
                  on_idle: Callable[[], None] | None = None) -> None:
         self.on_start = on_start
         self.on_idle = on_idle
-        self._texts: queue.Queue[tuple[int, str | list[str]]] = queue.Queue()
-        self._ready: queue.Queue[tuple[int, str, Future]] = queue.Queue()
+        self._texts: queue.Queue[tuple[int, str | list[str], threading.Event | None]] = queue.Queue()
+        self._ready: queue.Queue[tuple[int, str, _AudioStream]] = queue.Queue()
         self._pool = ThreadPoolExecutor(2, thread_name_prefix="tts-render")
         self._lock = threading.Lock()
         self._gen = 0  # bumped by stop(); sentences from older generations are dropped
         self._pending = 0
         self._cancel = threading.Event()
+        self._active_streams: set[_AudioStream] = set()
         self._idle = threading.Event()
         self._idle.set()
         self._loaded = threading.Event()
@@ -123,16 +214,20 @@ class Speaker:
         with self._lock:
             self._pending += 1
             self._idle.clear()
-            self._texts.put((self._gen, text))
+            self._texts.put((self._gen, text, self._cancel))
 
     def prewarm(self, phrases: list[str]) -> None:
-        self._texts.put((WARM, phrases))
+        self._texts.put((WARM, phrases, None))
 
     def stop(self) -> None:
         with self._lock:
             self._gen += 1
             self._pending = 0
             self._cancel.set()
+            self._cancel = threading.Event()
+            for stream in list(self._active_streams):
+                stream.wake()
+            self._active_streams.clear()
             for q in (self._texts, self._ready):
                 while True:
                     try:
@@ -192,34 +287,74 @@ class Speaker:
             return None
         return self._local.synth(text), self._local.rate
 
+    def _produce(self, text: str, stream: _AudioStream) -> None:
+        """Stream cloud PCM chunks directly into `stream.queue`, falling back locally if needed."""
+        try:
+            if stream.cancel.is_set():
+                return
+            cached = self._cache.get(text)
+            if cached is not None:
+                stream.queue.put(cached)
+                return
+            if self._use_cloud():
+                yielded_any = False
+                try:
+                    for samples, rate in self._cloud.stream(text, cancelled=stream.cancel):
+                        if stream.cancel.is_set():
+                            return
+                        yielded_any = True
+                        stream.queue.put((samples, rate))
+                    if not stream.cancel.is_set():
+                        self._cloud_failures = 0
+                    return
+                except Exception as exc:  # noqa: BLE001 - fall back to the local voice for this sentence
+                    self._cloud_failures += 1
+                    if yielded_any:
+                        log.warning("cloud voice failed mid-stream (%s); ending utterance", _short(exc))
+                        return
+                    log.warning("cloud voice failed (%s); speaking locally", _short(exc))
+            if stream.cancel.is_set():
+                return
+            if isinstance(self._local, _Sapi):
+                stream.queue.put(_SAPI_FALLBACK)
+                return
+            if self._local is not None:
+                stream.queue.put((self._local.synth(text), self._local.rate))
+        except Exception:  # noqa: BLE001
+            log.exception("tts render failed")
+        finally:
+            stream.queue.put(_STREAM_END)
+
     # -- threads ------------------------------------------------------------
     def _dispatch(self) -> None:
         self._load()
         while True:
-            gen, item = self._texts.get()
+            gen, item, cancel_ev = self._texts.get()
             if gen == WARM:
                 self._warm(item)
                 continue
-            self._ready.put((gen, item, self._pool.submit(self._render, item)))
+            assert isinstance(item, str)
+            cancel = cancel_ev or threading.Event()
+            stream = _AudioStream(cancel)
+            with self._lock:
+                if gen != self._gen or cancel.is_set():
+                    continue
+                self._active_streams.add(stream)
+            self._pool.submit(self._produce, item, stream)
+            self._ready.put((gen, item, stream))
 
     def _player(self) -> None:
         self._loaded.wait()
         while True:
-            gen, text, fut = self._ready.get()
+            gen, text, stream = self._ready.get()
             try:
-                if gen == self._gen:
-                    self._cancel.clear()
-                    rendered = fut.result()
-                    if gen == self._gen:
-                        if self.on_start:
-                            self.on_start(text)
-                        if rendered is None:
-                            self._local.speak(text, self._cancel)
-                        elif rendered[0].size:
-                            self._play(*rendered)
+                if gen == self._gen and not stream.cancel.is_set():
+                    self._play_stream(text, stream)
             except Exception:  # noqa: BLE001
                 log.exception("tts failed")
             finally:
+                with self._lock:
+                    self._active_streams.discard(stream)
                 self._finish(gen)
 
     def _finish(self, gen: int) -> None:
@@ -242,17 +377,64 @@ class Speaker:
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not prepare '%s': %s", p, exc)
 
+    def _write_blocks(
+        self,
+        out: sd.OutputStream,
+        audio: np.ndarray,
+        rate: int,
+        cancel: threading.Event,
+    ) -> bool:
+        block = max(1, int(rate * BLOCK_SECONDS))
+        for i in range(0, len(audio), block):
+            if cancel.is_set():
+                return False
+            chunk = audio[i:i + block]
+            # what is going out of the speakers right now, so barge-in can
+            # tell Deskai's own echo apart from the user talking over it
+            self._levels.append((time.monotonic(), float(np.sqrt(np.mean(chunk * chunk)))))
+            out.write(chunk)
+        return True
+
+    def _play_stream(self, text: str, stream: _AudioStream) -> None:
+        out: sd.OutputStream | None = None
+        current_rate = 0
+        started = False
+        try:
+            while not stream.cancel.is_set():
+                item = stream.queue.get()
+                if item is _STREAM_END or stream.cancel.is_set():
+                    break
+                if item is _SAPI_FALLBACK:
+                    if not started and self.on_start:
+                        started = True
+                        self.on_start(text)
+                    if isinstance(self._local, _Sapi):
+                        self._local.speak(text, stream.cancel)
+                    break
+                audio, rate = item
+                if not audio.size:
+                    continue
+                if not started and self.on_start:
+                    started = True
+                    self.on_start(text)
+                if out is None or rate != current_rate:
+                    if out is not None:
+                        out.close()
+                    out = sd.OutputStream(samplerate=rate, channels=1, dtype="float32")
+                    out.start()
+                    current_rate = rate
+                if not self._write_blocks(out, audio, rate, stream.cancel):
+                    break
+        finally:
+            if out is not None:
+                try:
+                    out.stop()
+                finally:
+                    out.close()
+
     def _play(self, audio: np.ndarray, rate: int) -> None:
-        block = int(rate * BLOCK_SECONDS)
         with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as out:
-            for i in range(0, len(audio), block):
-                if self._cancel.is_set():
-                    return
-                chunk = audio[i:i + block]
-                # what is going out of the speakers right now, so barge-in can
-                # tell Deskai's own echo apart from the user talking over it
-                self._levels.append((time.monotonic(), float(np.sqrt(np.mean(chunk * chunk)))))
-                out.write(chunk)
+            self._write_blocks(out, audio, rate, self._cancel)
 
     def recent_level(self, window: float = 0.45) -> float | None:
         """Loudest output block in the last `window` seconds (covers output latency),

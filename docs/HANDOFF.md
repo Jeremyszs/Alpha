@@ -267,3 +267,39 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`: add `.github/workflows/ci.yml` (5.1) and Windows packaging / first-run onboarding (5.2).
+
+
+---
+
+## 2026-11-24 — Phase 6: True Streaming Voice & Low-Latency Pipeline
+
+### Status
+- `Done` (All Phase 6 streaming TTS, sentence splitting, live caption streaming, and unit test deliverables implemented and verified.)
+
+### Done
+- **Chunked Cloud TTS Streaming (`agent/src/deskai/audio/tts.py`):**
+  - Added `_Cloud.stream(text, cancelled)` iterating `resp.iter_bytes(4096)` directly, handling incremental `RIFF` WAV header parsing (including split headers and sample rate updates), odd-byte PCM chunk boundaries, early MP3 detection, and mid-stream `cancelled` checks while keeping `_Cloud.synth()` for cache prewarming.
+  - Added `_AudioStream` chunk pipe and upgraded `Speaker._produce` / `Speaker._play_stream` to stream PCM chunks directly into `sounddevice.OutputStream` in `BLOCK_SECONDS` slices as they arrive, preserving look-ahead queueing, `recent_level()` barge-in tracking, instant per-generation `stop()` cancellation (waking blocked streams immediately), and seamless local (`_Piper` / `_Sapi`) fallback if cloud fails before first audio.
+- **Abbreviation-Safe Sentence & First-Clause Splitting (`agent/src/deskai/agent.py`):**
+  - Upgraded `Sentences` to avoid false splits on abbreviations (`Dr.`, `Mr.`, `Mrs.`, `e.g.`, `i.e.`, `etc.`, `vs.`, `U.S.`, `Ph.D.`, etc.), decimals (`3.5`), version numbers (`v2.0`, `v1.2.3`), file paths (`C:\...`, `C:\Users\report.pdf`), and numbered list markers (`1.`).
+  - Added fast first-clause flushing on `,` / `:` / `;` once the first buffer reaches `first_clause_chars=80` (with `min_clause_chars=20`), reducing time-to-first-audio on long replies without over-chopping subsequent sentences.
+- **Incremental Live Streaming Captions (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/main.ts`, `app/src/styles.css`):**
+  - Added `bus.caption(text, streaming=False, final=False)` emitting `{"type": "caption", "text": str, "streaming": bool, "final": bool}`.
+  - Wired `Agent._think_and_act` to emit coalesced (~50ms) single-window (`_caption_window`) streaming captions as `brain.think(on_text=...)` streams tokens, emitting a final caption on completion and avoiding backward overwrites from `Speaker.on_start` while streaming; cleared live captions on `panic()`.
+  - Updated Dynamic Island (`app/src/main.ts`, `app/src/styles.css`) to coalesce caption DOM updates via `requestAnimationFrame`, hold a stable `min(520px, calc(100vw - 48px))` container with `pointer-events: none` and `contain: layout style` while streaming to prevent focus steal and horizontal/vertical layout jitter, and clear cleanly on `Stopped` or socket close.
+- **Unit Tests (`agent/tests/test_streaming_voice.py`):**
+  - Added 12 unit tests covering incremental Cloud PCM streaming + odd-byte boundaries, split WAV header parsing, MP3 rejection, first-chunk playback before HTTP response completion, mid-stream `stop()` cancellation, local fallback on cloud error, abbreviation/decimal/version/path/list-safe sentence splitting, first-clause flushing on `,` / `:` / `;`, `_caption_window`, and incremental + final caption emission from `_think_and_act`.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (74 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 76 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly).
+
+### Missed / Deferred
+- Live hardware verification against a real Cloud TTS endpoint (`DESKAI_TTS_BASE_URL`) was not run in this session (verified via deterministic streaming unit tests).
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 5 (Engineering Quality & Distribution)** or **Phase 7 (Adaptive Recorded & AI-Authored Workflows)** in `docs/ROADMAP.md`.

@@ -11,6 +11,7 @@ import difflib
 import logging
 import re
 import threading
+import time
 from typing import Any
 
 from . import brain, prompt
@@ -86,29 +87,109 @@ class _Blank(dict):
 
 
 class Sentences:
-    """Cuts streamed text into sentences for TTS and captions."""
+    """Cuts streamed text into sentences for TTS and captions.
 
-    END = re.compile(r"(.+?[.!?…])(\s+|$)|(.+?)\n")
+    Avoids false splits on abbreviations, decimals, version numbers, and paths
+    (e.g. ``Dr.``, ``v2.0``, ``3.5``, ``C:\\...``) and supports fast first-clause
+    flushing on ``,`` / ``:`` / ``;`` once the first buffer exceeds ~80 chars.
+    """
 
-    def __init__(self, sink) -> None:
+    ABBREVIATIONS = frozenset({
+        "mr", "mrs", "ms", "miss", "dr", "prof", "sr", "jr", "st", "rev",
+        "gen", "col", "lt", "sgt", "capt", "cmdr", "adm", "hon", "pres", "gov",
+        "etc", "vs", "approx", "fig", "no", "vol", "dept", "est", "inc", "ltd",
+        "co", "corp", "eg", "ie", "e.g", "i.e", "a.m", "p.m", "ph.d", "u.s",
+        "u.k", "u.s.a", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+        "sept", "oct", "nov", "dec", "al", "cf", "ed", "eds", "pp", "sec", "ch",
+    })
+    _BOUNDARY = re.compile(r"(\n)|(\.{2,}|[.!?…])([\"')\]”’]*)(\s+)")
+    _CLAUSE = re.compile(r"[,:;](?=\s+)")
+    _MULTI_DOT_ABBR = re.compile(r"(?:[a-z]\.){1,}[a-z]$")
+
+    def __init__(self, sink, *, first_clause_chars: int = 80, min_clause_chars: int = 20) -> None:
         self.buf = ""
         self.sink = sink
+        self.first_clause_chars = first_clause_chars
+        self.min_clause_chars = min_clause_chars
+        self._emitted_first = False
+
+    def _is_false_split(self, text: str, punct_start: int, punct: str) -> bool:
+        # Path ellipsis or dot immediately following a path separator (e.g. C:\..., ./, ../)
+        if punct_start > 0 and text[punct_start - 1] in ("\\", "/"):
+            return True
+        if punct != ".":
+            return False
+
+        # Extract the whitespace-delimited token ending at the period.
+        tok_start = punct_start
+        while tok_start > 0 and not text[tok_start - 1].isspace():
+            tok_start -= 1
+        raw_token = text[tok_start:punct_start]
+        stem = raw_token.lstrip("\"'([“‘").lower()
+        if not stem:
+            return False
+        if stem in self.ABBREVIATIONS or self._MULTI_DOT_ABBR.fullmatch(stem):
+            return True
+        # Bare numbered list prefix like "1. Open Notepad." at start of buffer/line.
+        if stem.isdigit() and text[:tok_start].strip() == "":
+            return True
+        return False
+
+    def _emit(self, chunk: str) -> None:
+        chunk = chunk.strip()
+        if chunk:
+            self._emitted_first = True
+            self.sink(chunk)
 
     def feed(self, piece: str) -> None:
         self.buf += piece
         while True:
-            m = self.END.match(self.buf)
-            if not m or (m.group(1) and not m.group(2) and m.end() == len(self.buf)):
+            split_at: tuple[int, int] | None = None
+            for m in self._BOUNDARY.finditer(self.buf):
+                if m.group(1) is not None:  # newline
+                    split_at = (m.start(), m.end())
+                    break
+                punct = m.group(2)
+                if self._is_false_split(self.buf, m.start(2), punct):
+                    continue
+                split_at = (m.end(3), m.end())
                 break
-            sentence = (m.group(1) or m.group(3)).strip()
-            self.buf = self.buf[m.end():]
-            if sentence:
-                self.sink(sentence)
+            if split_at is None:
+                break
+            end_text, next_pos = split_at
+            sentence = self.buf[:end_text]
+            self.buf = self.buf[next_pos:]
+            self._emit(sentence)
+
+        if not self._emitted_first and len(self.buf) >= self.first_clause_chars:
+            clause_end = -1
+            for m in self._CLAUSE.finditer(self.buf):
+                if m.end() >= self.min_clause_chars:
+                    clause_end = m.end()
+            if clause_end > 0:
+                clause = self.buf[:clause_end]
+                self.buf = self.buf[clause_end:].lstrip()
+                self._emit(clause)
 
     def flush(self) -> None:
         if self.buf.strip():
-            self.sink(self.buf.strip())
+            self._emit(self.buf)
         self.buf = ""
+
+
+CAPTION_STREAM_INTERVAL = 0.05  # coalesce streaming caption frames (~20 Hz max)
+CAPTION_MAX_CHARS = 220
+
+
+def _caption_window(text: str, limit: int = CAPTION_MAX_CHARS) -> str:
+    """Keep live captions concise and single-paragraph without vertical jitter."""
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    tail = cleaned[-(limit - 1):]
+    if " " in tail:
+        tail = tail.split(" ", 1)[1]
+    return "…" + tail.lstrip()
 
 
 class Agent:
@@ -118,7 +199,8 @@ class Agent:
         self.recorder = Recorder(on_level=lambda v: bus.emit("level", value=round(v, 3)),
                                  device=self.mic)
         self.stt = Transcriber()
-        self.tts = Speaker(on_start=lambda s: bus.emit("caption", text=s))
+        self._streaming_caption = False
+        self.tts = Speaker(on_start=self._on_tts_start)
         self.history: list[dict[str, Any]] = []
         self.task: asyncio.Task | None = None
         self.confirm_future: asyncio.Future[bool] | None = None
@@ -268,11 +350,13 @@ class Agent:
             self.recorder.stop()
         bus.emit("glow", on=False)
         bus.emit("ghost", x=-1, y=-1)
+        bus.caption("", streaming=False, final=True)
         bus.progress(0, 0)
         clear_marks()
         bus.state("idle", "Stopped")
 
     def interrupt(self) -> None:
+        self._streaming_caption = False
         if self.confirm_future and not self.confirm_future.done():
             self.confirm_future.set_result(False)
         if self.task and not self.task.done():
@@ -426,15 +510,34 @@ class Agent:
             loaded = {s["function"]["name"] for s in schemas}
             spoken = Sentences(self._speak)
             notice = asyncio.create_task(self._slow_notice())
+            streamed_parts: list[str] = []
+            last_caption_at = 0.0
+            last_caption_text = ""
 
             def feed(piece: str) -> None:
+                nonlocal last_caption_at, last_caption_text
                 notice.cancel()
                 spoken.feed(piece)
+                streamed_parts.append(piece)
+                self._streaming_caption = True
+                preview = _caption_window("".join(streamed_parts))
+                now = time.monotonic()
+                if preview and preview != last_caption_text and (
+                    not last_caption_text or (now - last_caption_at) >= CAPTION_STREAM_INTERVAL
+                ):
+                    bus.caption(preview, streaming=True, final=False)
+                    last_caption_at = now
+                    last_caption_text = preview
             try:
                 thought = await brain.think([system, *self._trimmed()], schemas, on_text=feed)
             finally:
                 notice.cancel()
+                self._streaming_caption = False
             spoken.flush()
+            if streamed_parts:
+                final_preview = _caption_window("".join(streamed_parts))
+                if final_preview:
+                    bus.caption(final_preview, streaming=False, final=True)
             self.history.append(thought.as_message())
             if thought.text:
                 last_text = thought.text.strip()
@@ -483,9 +586,16 @@ class Agent:
         await asyncio.sleep(6)
         self.tts.say("The model is slow right now. Still waiting.")
 
+    def _on_tts_start(self, sentence: str) -> None:
+        if not self._streaming_caption:
+            bus.caption(sentence, streaming=False, final=True)
+
     def _speak(self, sentence: str) -> None:
         self.tts.say(sentence)
-        bus.state("working", sentence)
+        if self._streaming_caption:
+            bus.state("speaking", "Speaking…")
+        else:
+            bus.state("working", sentence)
 
     def _schemas(
         self,

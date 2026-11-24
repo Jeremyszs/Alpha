@@ -7,7 +7,7 @@ type ViewState = AgentState | "done" | "stopped";
 type Msg =
   | { type: "state"; state: AgentState; text: string }
   | { type: "level"; value: number }
-  | { type: "caption"; text: string }
+  | { type: "caption"; text: string; streaming?: boolean; final?: boolean }
   | { type: "ghost"; x: number; y: number }
   | { type: "glow"; on: boolean }
   | { type: "marks"; items: Mark[] }
@@ -145,6 +145,7 @@ function onState(state: AgentState, text: string) {
   if (state === "idle") {
     clearProgress();
     if (text === "Stopped") {
+      onCaption("");
       show("stopped", "Stopped");
       settleTimer = window.setTimeout(() => show("idle"), 1400);
     } else if (view === "working" || view === "speaking") {
@@ -216,13 +217,40 @@ function onLevel(v: number) {
 // ---------------------------------------------------------------- captions, ghost, glow
 
 let captionTimer = 0;
+let captionRaf = 0;
+let pendingCaption: { text: string; streaming: boolean; final: boolean } | null = null;
 
-function onCaption(text: string) {
-  if (isSecondaryMonitor) return;
+function applyCaption(text: string, streaming: boolean, final: boolean) {
   clearTimeout(captionTimer);
-  caption.textContent = text;
+  const trimmed = text.trim();
+  if (!trimmed) {
+    caption.classList.remove("on", "streaming");
+    caption.textContent = "";
+    return;
+  }
+  if (caption.textContent !== text) {
+    caption.textContent = text;
+  }
+  if (streaming) {
+    caption.classList.add("streaming");
+  }
   caption.classList.add("on");
-  captionTimer = window.setTimeout(() => caption.classList.remove("on"), 2600 + text.length * 55);
+  const ttl = streaming && !final ? 12_000 : 2600 + trimmed.length * 55;
+  captionTimer = window.setTimeout(() => {
+    caption.classList.remove("on", "streaming");
+  }, ttl);
+}
+
+function onCaption(text: string, streaming = false, final = false) {
+  if (isSecondaryMonitor) return;
+  pendingCaption = { text, streaming, final };
+  if (captionRaf) return;
+  captionRaf = requestAnimationFrame(() => {
+    captionRaf = 0;
+    const next = pendingCaption;
+    pendingCaption = null;
+    if (next) applyCaption(next.text, next.streaming, next.final);
+  });
 }
 
 function onGhost(x: number, y: number) {
@@ -322,7 +350,7 @@ function handle(msg: Msg) {
     case "level":
       return onLevel(msg.value);
     case "caption":
-      return onCaption(msg.text);
+      return onCaption(msg.text, Boolean(msg.streaming), Boolean(msg.final));
     case "ghost":
       return onGhost(msg.x, msg.y);
     case "glow":
@@ -361,6 +389,7 @@ async function connect() {
     socket = null;
     glow.classList.remove("on");
     ghost.classList.remove("on");
+    onCaption("");
     clearProgress();
     clearMarks();
     setTimeout(connect, 1500);

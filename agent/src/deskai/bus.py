@@ -3,7 +3,8 @@
 Agent -> UI messages (JSON):
   {"type": "state", "state": "idle|listening|working|confirm|speaking", "text": str}
   {"type": "level", "value": 0..1}           mic level while listening
-  {"type": "caption", "text": str}           spoken reply, shown as a subtitle
+  {"type": "caption", "text": str, "streaming": bool, "final": bool}
+                                             spoken/streamed reply, shown as a live subtitle
   {"type": "ghost", "x": int, "y": int}      physical screen px of the next click; x=-1 hides it
   {"type": "glow", "on": bool}               agent is driving the machine
   {"type": "marks", "items": [{x, y, w, h, label, note, tone}]}
@@ -83,6 +84,9 @@ class Bus:
 
     def state(self, state: str, text: str = "") -> None:
         self.emit("state", state=state, text=text)
+
+    def caption(self, text: str, *, streaming: bool = False, final: bool = False) -> None:
+        self.emit("caption", text=text, streaming=bool(streaming), final=bool(final))
 
     def progress(self, step: int, total: int, label: str = "") -> None:
         self.emit("progress", step=int(step), total=int(total), label=label)

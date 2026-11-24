@@ -367,10 +367,22 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   opacity: 0;
   translate: 0 -8px;
   scale: 0.97;
+  pointer-events: none;
   transition:
     opacity 260ms var(--fade),
     translate var(--spring-time) var(--spring),
     scale var(--spring-time) var(--spring);
+}
+
+.caption.streaming {
+  width: min(520px, calc(100vw - 48px));
+  min-height: 40px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  contain: layout style;
 }
 
 .caption:empty {
