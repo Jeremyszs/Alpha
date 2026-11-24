@@ -22,6 +22,7 @@ const ICONS = {
   voice: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
   listening: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
   privacy: '<path d="M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
+  workflows: '<rect x="3.5" y="4" width="6.5" height="5" rx="1.5"/><rect x="14" y="4" width="6.5" height="5" rx="1.5"/><rect x="8.75" y="15" width="6.5" height="5" rx="1.5"/><path d="M10 6.5h4M12 6.5V15"/>',
   activity: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
 };
@@ -113,6 +114,13 @@ const PAGES: Page[] = [
     ],
   },
   {
+    id: "workflows", title: "Workflows", blurb: "Record demonstrations or author adaptive workflows with Deskai.", tint: "#30b0c7", icon: ICONS.workflows,
+    groups: [
+      { title: "Capture & Assistant", note: "Record a demonstration on screen or chat with Deskai to create and edit workflows. The Workflow Assistant can only manage workflow definitions and never touches your desktop.", fields: [{ kind: "custom", id: "workflows-controls" }] },
+      { title: "Saved workflows", note: "Stored locally in ~/.deskai/workflows/. Running a workflow adapts to your current desktop state, preferring direct tools and shortcuts first.", fields: [{ kind: "custom", id: "workflows-list" }] },
+    ],
+  },
+  {
     id: "activity", title: "Activity", blurb: "Recent commands, steps taken, and one-click undo.", tint: "#5856d6", icon: ICONS.activity,
     groups: [
       { title: "Recent commands", note: "The last 50 completed commands are saved locally. One-click Undo is available for reversible actions from this session.", fields: [{ kind: "custom", id: "activity" }] },
@@ -139,6 +147,29 @@ type ActivityItem = {
   can_undo?: boolean;
 };
 
+type WorkflowRung = "tool" | "shortcut" | "browser" | "uia" | "click";
+type WorkflowStep = { goal: string; preferred_rung: WorkflowRung; fallback_hint: string };
+type WorkflowItem = {
+  slug: string;
+  name: string;
+  description: string;
+  preconditions: string[];
+  params: string[];
+  steps: WorkflowStep[];
+  created_at?: string;
+  updated_at?: string;
+};
+type WorkflowEditorState = {
+  mode: "create" | "edit" | "draft";
+  oldSlug: string | null;
+  name: string;
+  description: string;
+  preconditions: string;
+  params: string;
+  steps: WorkflowStep[];
+};
+type WorkflowChatMsg = { role: "user" | "assistant"; text: string; tools?: string[]; ok?: boolean };
+
 const inTauri = "__TAURI_INTERNALS__" in window;
 let saved: Values = {};
 let values: Values = {};
@@ -150,6 +181,16 @@ let extension: boolean | null = null;
 let historyItems: ActivityItem[] | null = null;
 let undoPendingId: string | null = null;
 let undoNotice: { ok: boolean; message: string } | null = null;
+let workflowItems: WorkflowItem[] | null = null;
+let wfRecording = false;
+let wfRecordEvents = 0;
+let wfNotice: { ok: boolean; message: string } | null = null;
+let wfEditor: WorkflowEditorState | null = null;
+let wfChatOpen = false;
+let wfChatBusy = false;
+let wfChatMessages: WorkflowChatMsg[] = [];
+let wfChatDraft = "";
+let wfChatReqSeq = 0;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const nav = $<HTMLUListElement>("nav");
@@ -264,6 +305,74 @@ function customHtml(id: string): string {
         <div class="row-control"><span id="bridge-state" class="mic-state" data-state="${extension ? "live" : "silent"}">${extension ? "Connected" : "Not connected"}</span>
           <button class="btn btn-small" type="button" data-open="extension">Show Folder</button></div></div>`;
   }
+  if (id === "workflows-controls") {
+    const recLabel = wfRecording
+      ? `Stop Recording${wfRecordEvents > 0 ? ` (${wfRecordEvents})` : ""}`
+      : "Record Workflow";
+    const notice = wfNotice
+      ? `<div class="row"><div class="activity-notice" style="flex:1"><span class="badge ${wfNotice.ok ? "ok" : "bad"}">${wfNotice.ok ? CHECK : CROSS}</span><span>${esc(wfNotice.message)}</span></div></div>`
+      : "";
+    const toolbar = `<div class="row">
+      ${labelHtml(wfRecording ? "Recording demonstration…" : "Create a workflow", wfRecording ? "Perform the steps on your desktop, then click Stop Recording or say “done”." : "Watch a demonstration, write one manually, or edit with Deskai.")}
+      <div class="row-control wf-toolbar">
+        <button class="btn btn-small ${wfRecording ? "btn-danger" : ""}" type="button" data-action="${wfRecording ? "wf-record-stop" : "wf-record-start"}" ${socket ? "" : "disabled"}>
+          ${wfRecording ? '<span class="wf-rec-dot" aria-hidden="true"></span>' : ""}${esc(recLabel)}
+        </button>
+        <button class="btn btn-small ${wfChatOpen ? "btn-primary" : ""}" type="button" data-action="wf-chat-toggle">Edit with Deskai</button>
+        <button class="btn btn-small" type="button" data-action="wf-new">New</button>
+      </div>
+    </div>`;
+
+    const chatHtml = wfChatOpen ? renderWorkflowChat() : "";
+    const editorHtml = wfEditor ? renderWorkflowEditor(wfEditor) : "";
+    return `${toolbar}${notice}${chatHtml}${editorHtml}`;
+  }
+  if (id === "workflows-list") {
+    const countLabel = workflowItems === null
+      ? (socket ? "Loading…" : "Start the assistant to view workflows")
+      : `${workflowItems.length} ${workflowItems.length === 1 ? "workflow" : "workflows"}`;
+    const header = `<div class="row">${labelHtml("Your workflows", countLabel)}<div class="row-control">
+      <button class="btn btn-small" type="button" data-action="refresh-workflows" ${socket ? "" : "disabled"}>Refresh</button></div></div>`;
+    if (workflowItems === null) {
+      return `${header}<div class="row"><small class="empty">${socket ? "Loading saved workflows…" : "Start the assistant to manage workflows."}</small></div>`;
+    }
+    if (workflowItems.length === 0) {
+      return `${header}<div class="row"><small class="empty">No workflows saved yet. Click Record Workflow, New, or Edit with Deskai to create one.</small></div>`;
+    }
+    const rows = workflowItems.map((wf) => {
+      const pre = wf.preconditions?.length
+        ? `<div class="wf-pills"><span class="wf-pill-label">Requires</span>${wf.preconditions.map((p) => `<span class="wf-pill">${esc(p)}</span>`).join("")}</div>`
+        : "";
+      const params = wf.params?.length
+        ? `<div class="wf-pills"><span class="wf-pill-label">Params</span>${wf.params.map((p) => `<span class="wf-pill wf-pill-param">{${esc(p)}}</span>`).join("")}</div>`
+        : "";
+      const steps = wf.steps?.length
+        ? `<ol class="wf-steps">${wf.steps.map((s, idx) => `<li>
+            <span class="wf-step-num">${idx + 1}</span>
+            <span class="wf-rung" data-rung="${esc(s.preferred_rung || "tool")}">${esc(s.preferred_rung || "tool")}</span>
+            <div class="wf-step-body">
+              <span class="wf-step-goal">${esc(s.goal)}</span>
+              ${s.fallback_hint ? `<small class="wf-step-fallback">Fallback: ${esc(s.fallback_hint)}</small>` : ""}
+            </div>
+          </li>`).join("")}</ol>`
+        : `<small class="empty">No steps defined.</small>`;
+      return `<div class="row stack wf-card">
+        <div class="activity-head">
+          <div class="activity-main">
+            <span class="activity-cmd">${esc(wf.name)} <code class="wf-slug">${esc(wf.slug)}</code></span>
+            ${wf.description ? `<p class="activity-summary">${esc(wf.description)}</p>` : ""}
+          </div>
+          <div class="activity-actions-right">
+            <button class="btn btn-small btn-primary" type="button" data-wf-run="${esc(wf.slug)}" ${socket ? "" : "disabled"}>Run</button>
+            <button class="btn btn-small" type="button" data-wf-edit="${esc(wf.slug)}">Edit</button>
+            <button class="btn btn-small btn-danger-ghost" type="button" data-wf-delete="${esc(wf.slug)}" ${socket ? "" : "disabled"}>Delete</button>
+          </div>
+        </div>
+        ${pre}${params}${steps}
+      </div>`;
+    }).join("");
+    return `${header}${rows}`;
+  }
   if (id === "activity") {
     const countLabel = historyItems === null
       ? (socket ? "Loading…" : "Start the assistant to view activity")
@@ -312,6 +421,70 @@ function customHtml(id: string): string {
 }
 
 const STATE_NAMES: Record<string, string> = { live: "Live", silent: "Silent", muted: "Muted", fake: "Not a mic", unavailable: "Busy" };
+const WORKFLOW_RUNGS: WorkflowRung[] = ["tool", "shortcut", "browser", "uia", "click"];
+
+function renderWorkflowChat(): string {
+  const thread = wfChatMessages.length === 0
+    ? `<div class="wf-chat-empty">Ask Deskai to create, edit, rename, or remove workflows — e.g. <em>“Make a workflow named Morning Setup: open Chrome, Spotify playing music, Claude, and ChatGPT.”</em></div>`
+    : wfChatMessages.map((m) => `
+      <div class="wf-msg wf-msg-${m.role}">
+        <div class="wf-msg-bubble">${esc(m.text)}</div>
+        ${m.tools?.length ? `<div class="wf-msg-tools">${m.tools.map((t) => `<code>${esc(t)}</code>`).join("")}</div>` : ""}
+      </div>`).join("");
+  const thinking = wfChatBusy ? `<div class="wf-msg wf-msg-assistant"><div class="wf-msg-bubble wf-thinking"><span class="spinner"></span>Updating workflows…</div></div>` : "";
+  return `<div class="row stack wf-chat-panel">
+    <div class="wf-chat-head">
+      <div class="row-label"><span>Edit with Deskai</span><small>Workflow management only — cannot run desktop actions</small></div>
+      <div class="row-control">
+        <button class="btn btn-small" type="button" data-action="wf-chat-reset" ${wfChatBusy || !socket ? "disabled" : ""}>New Chat</button>
+        <button class="btn btn-small" type="button" data-action="wf-chat-toggle">Close</button>
+      </div>
+    </div>
+    <div class="wf-chat-log" id="wf-chat-log">${thread}${thinking}</div>
+    <div class="wf-chat-input-row">
+      <input class="field" id="wf-chat-input" value="${esc(wfChatDraft)}" placeholder="Ask Deskai to create or edit a workflow…" ${wfChatBusy || !socket ? "disabled" : ""} style="flex:1;width:auto">
+      <button class="btn btn-small btn-primary" type="button" data-action="wf-chat-send" ${wfChatBusy || !socket ? "disabled" : ""}>Send</button>
+    </div>
+  </div>`;
+}
+
+function renderWorkflowEditor(ed: WorkflowEditorState): string {
+  const title = ed.mode === "draft"
+    ? "Name & Save Recorded Workflow"
+    : ed.mode === "edit"
+      ? `Edit “${ed.name || ed.oldSlug || "Workflow"}”`
+      : "New Workflow";
+  const stepRows = ed.steps.map((s, i) => `
+    <div class="wf-ed-step">
+      <span class="wf-step-num">${i + 1}</span>
+      <input class="field wf-ed-goal" data-wf-step-goal="${i}" value="${esc(s.goal)}" placeholder="Step goal (e.g. Open Google Chrome)">
+      <select class="select wf-ed-rung" data-wf-step-rung="${i}">
+        ${WORKFLOW_RUNGS.map((r) => `<option value="${r}" ${s.preferred_rung === r ? "selected" : ""}>${r}</option>`).join("")}
+      </select>
+      <input class="field wf-ed-hint" data-wf-step-hint="${i}" value="${esc(s.fallback_hint)}" placeholder="Fallback hint (optional)">
+      <button class="remove" type="button" data-wf-step-remove="${i}" aria-label="Remove step ${i + 1}"><svg viewBox="0 0 10 10"><path d="M2 5h6"/></svg></button>
+    </div>`).join("");
+  return `<div class="row stack wf-editor">
+    <div class="wf-chat-head">
+      <div class="row-label"><span>${esc(title)}</span>${ed.mode === "draft" ? "<small>Review the distilled steps and give your workflow a name before saving.</small>" : ""}</div>
+      <div class="row-control">
+        <button class="btn btn-small" type="button" data-action="wf-ed-cancel">Cancel</button>
+        <button class="btn btn-small btn-primary" type="button" data-action="wf-ed-save" ${socket ? "" : "disabled"}>Save Workflow</button>
+      </div>
+    </div>
+    <div class="wf-ed-grid">
+      <label class="wf-ed-field"><span>Name</span><input class="field" data-wf-field="name" value="${esc(ed.name)}" placeholder="Morning Setup"></label>
+      <label class="wf-ed-field"><span>Description</span><input class="field" data-wf-field="description" value="${esc(ed.description)}" placeholder="What this workflow achieves"></label>
+      <label class="wf-ed-field"><span>Preconditions (comma-separated)</span><input class="field" data-wf-field="preconditions" value="${esc(ed.preconditions)}" placeholder="Google Chrome, Spotify"></label>
+      <label class="wf-ed-field"><span>Parameters (comma-separated)</span><input class="field" data-wf-field="params" value="${esc(ed.params)}" placeholder="song, recipient"></label>
+    </div>
+    <div class="wf-ed-steps-head">
+      <span>Steps</span>
+      <button class="btn btn-small" type="button" data-action="wf-ed-add-step">+ Add Step</button>
+    </div>
+    <div class="wf-ed-steps">${stepRows}</div>
+  </div>`;
+}
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -349,15 +522,39 @@ nav.addEventListener("click", (e) => {
   render();
   content.scrollTop = 0;
   if (current === "listening" && mics === null) requestMics();
+  if (current === "workflows") requestWorkflows();
   if (current === "activity") requestHistory();
 });
 
 content.addEventListener("input", (e) => {
-  const el = e.target as HTMLInputElement;
+  const el = e.target as HTMLInputElement | HTMLSelectElement;
+  if (el.id === "wf-chat-input") {
+    wfChatDraft = el.value;
+    return;
+  }
+  if (wfEditor) {
+    const wfField = el.dataset.wfField as keyof Pick<WorkflowEditorState, "name" | "description" | "preconditions" | "params"> | undefined;
+    if (wfField) {
+      wfEditor[wfField] = el.value;
+      return;
+    }
+    if (el.dataset.wfStepGoal !== undefined) {
+      wfEditor.steps[Number(el.dataset.wfStepGoal)].goal = el.value;
+      return;
+    }
+    if (el.dataset.wfStepRung !== undefined) {
+      wfEditor.steps[Number(el.dataset.wfStepRung)].preferred_rung = el.value as WorkflowRung;
+      return;
+    }
+    if (el.dataset.wfStepHint !== undefined) {
+      wfEditor.steps[Number(el.dataset.wfStepHint)].fallback_hint = el.value;
+      return;
+    }
+  }
   const key = el.dataset.key;
   if (!key) return;
-  if (el.type === "checkbox") return set(key, el.checked ? "1" : "0", true);
-  if (el.type === "range") {
+  if (el instanceof HTMLInputElement && el.type === "checkbox") return set(key, el.checked ? "1" : "0", true);
+  if (el instanceof HTMLInputElement && el.type === "range") {
     const out = el.parentElement!.querySelector("output")!;
     const f = PAGES.flatMap((p) => p.groups.flatMap((g) => g.fields)).find((x) => "key" in x && x.key === key) as { unit?: string } | undefined;
     out.textContent = `${el.value}${f?.unit ?? ""}`;
@@ -390,6 +587,53 @@ content.addEventListener("click", (e) => {
     render();
     return;
   }
+  const wfRun = t.closest<HTMLButtonElement>("[data-wf-run]");
+  if (wfRun) {
+    const slug = wfRun.dataset.wfRun!;
+    wfNotice = null;
+    send({ type: "workflow_run", slug });
+    return;
+  }
+  const wfEdit = t.closest<HTMLButtonElement>("[data-wf-edit]");
+  if (wfEdit) {
+    const slug = wfEdit.dataset.wfEdit!;
+    const item = workflowItems?.find((w) => w.slug === slug);
+    if (item) {
+      wfEditor = {
+        mode: "edit",
+        oldSlug: item.slug,
+        name: item.name,
+        description: item.description,
+        preconditions: (item.preconditions ?? []).join(", "),
+        params: (item.params ?? []).join(", "),
+        steps: (item.steps ?? []).length
+          ? item.steps.map((s) => ({ ...s }))
+          : [{ goal: "", preferred_rung: "tool", fallback_hint: "" }],
+      };
+      wfNotice = null;
+      render();
+    }
+    return;
+  }
+  const wfDelete = t.closest<HTMLButtonElement>("[data-wf-delete]");
+  if (wfDelete) {
+    const slug = wfDelete.dataset.wfDelete!;
+    const item = workflowItems?.find((w) => w.slug === slug);
+    if (confirm(`Delete workflow “${item?.name ?? slug}”?`)) {
+      send({ type: "workflow_delete", slug });
+    }
+    return;
+  }
+  const wfStepRemove = t.closest<HTMLButtonElement>("[data-wf-step-remove]");
+  if (wfStepRemove && wfEditor) {
+    const idx = Number(wfStepRemove.dataset.wfStepRemove);
+    wfEditor.steps.splice(idx, 1);
+    if (wfEditor.steps.length === 0) {
+      wfEditor.steps.push({ goal: "", preferred_rung: "tool", fallback_hint: "" });
+    }
+    render();
+    return;
+  }
   const open = t.closest<HTMLButtonElement>("[data-open]");
   if (open && inTauri) return void call("open_folder", { which: open.dataset.open });
   const action = t.closest<HTMLButtonElement>("[data-action]")?.dataset.action;
@@ -403,6 +647,79 @@ content.addEventListener("click", (e) => {
     requestMics();
   } else if (action === "refresh-history") {
     requestHistory();
+  } else if (action === "refresh-workflows") {
+    requestWorkflows();
+  } else if (action === "wf-record-start") {
+    wfNotice = null;
+    send({ type: "workflow_record_start" });
+  } else if (action === "wf-record-stop") {
+    wfNotice = { ok: true, message: "Distilling recorded steps…" };
+    send({ type: "workflow_record_stop" });
+    render();
+  } else if (action === "wf-chat-toggle") {
+    wfChatOpen = !wfChatOpen;
+    render();
+    if (wfChatOpen) {
+      (document.getElementById("wf-chat-input") as HTMLInputElement | null)?.focus();
+    }
+  } else if (action === "wf-chat-reset") {
+    wfChatMessages = [];
+    wfChatDraft = "";
+    send({ type: "workflow_chat", reset: true, id: String(++wfChatReqSeq) });
+    render();
+  } else if (action === "wf-chat-send") {
+    sendWorkflowChat();
+  } else if (action === "wf-new") {
+    wfEditor = {
+      mode: "create",
+      oldSlug: null,
+      name: "",
+      description: "",
+      preconditions: "",
+      params: "",
+      steps: [{ goal: "", preferred_rung: "tool", fallback_hint: "" }],
+    };
+    wfNotice = null;
+    render();
+  } else if (action === "wf-ed-cancel") {
+    wfEditor = null;
+    render();
+  } else if (action === "wf-ed-add-step" && wfEditor) {
+    wfEditor.steps.push({ goal: "", preferred_rung: "tool", fallback_hint: "" });
+    render();
+  } else if (action === "wf-ed-save" && wfEditor) {
+    const cleanName = wfEditor.name.trim();
+    const cleanSteps = wfEditor.steps
+      .map((s) => ({
+        goal: s.goal.trim(),
+        preferred_rung: s.preferred_rung || "tool",
+        fallback_hint: s.fallback_hint.trim(),
+      }))
+      .filter((s) => s.goal.length > 0);
+    if (!cleanName) {
+      wfNotice = { ok: false, message: "Please give the workflow a name before saving." };
+      render();
+      return;
+    }
+    if (cleanSteps.length === 0) {
+      wfNotice = { ok: false, message: "Add at least one step with a goal." };
+      render();
+      return;
+    }
+    const splitCsv = (raw: string) => raw.split(",").map((s) => s.trim()).filter(Boolean);
+    send({
+      type: "workflow_save",
+      old_slug: wfEditor.oldSlug ?? "",
+      workflow: {
+        name: cleanName,
+        description: wfEditor.description.trim() || cleanName,
+        preconditions: splitCsv(wfEditor.preconditions),
+        params: splitCsv(wfEditor.params),
+        steps: cleanSteps,
+      },
+    });
+    wfEditor = null;
+    render();
   } else if (action === "add-folder") {
     const input = document.getElementById("new-folder") as HTMLInputElement;
     const path = input.value.trim();
@@ -416,6 +733,9 @@ content.addEventListener("click", (e) => {
 content.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.target as HTMLElement).id === "new-folder") {
     (content.querySelector('[data-action="add-folder"]') as HTMLButtonElement).click();
+  } else if (e.key === "Enter" && (e.target as HTMLElement).id === "wf-chat-input") {
+    e.preventDefault();
+    sendWorkflowChat();
   }
 });
 
@@ -465,6 +785,23 @@ function requestHistory() {
   send({ type: "get_history" });
 }
 
+function requestWorkflows() {
+  if (!socket) return;
+  send({ type: "get_workflows" });
+}
+
+function sendWorkflowChat() {
+  const text = wfChatDraft.trim();
+  if (!text || wfChatBusy || !socket) return;
+  wfChatMessages.push({ role: "user", text });
+  wfChatDraft = "";
+  wfChatBusy = true;
+  send({ type: "workflow_chat", text, id: String(++wfChatReqSeq) });
+  render();
+  const logEl = document.getElementById("wf-chat-log");
+  if (logEl) logEl.scrollTop = logEl.scrollHeight;
+}
+
 function setStatus(on: boolean) {
   const el = $("status");
   el.dataset.on = String(on);
@@ -480,6 +817,7 @@ async function connect() {
     socket = ws;
     setStatus(true);
     if (current === "listening") requestMics();
+    else if (current === "workflows") requestWorkflows();
     else if (current === "activity") requestHistory();
     else render();
   };
@@ -488,6 +826,8 @@ async function connect() {
     setStatus(false);
     if (probe === "running") probe = null;
     undoPendingId = null;
+    wfRecording = false;
+    wfChatBusy = false;
     extension = null;
     render();
     setTimeout(connect, 1500);
@@ -514,6 +854,48 @@ async function connect() {
       undoPendingId = null;
       undoNotice = { ok: !!msg.ok, message: String(msg.message || "") };
       if (current === "activity") render();
+    } else if (msg.type === "workflows") {
+      workflowItems = Array.isArray(msg.items) ? msg.items : [];
+      if (current === "workflows") render();
+    } else if (msg.type === "recording") {
+      wfRecording = !!msg.active;
+      wfRecordEvents = Number(msg.events || 0);
+      if (current === "workflows") render();
+    } else if (msg.type === "workflow_draft" && msg.draft && typeof msg.draft === "object") {
+      const d = msg.draft;
+      wfEditor = {
+        mode: "draft",
+        oldSlug: null,
+        name: String(d.suggested_name || d.name || ""),
+        description: String(d.description || ""),
+        preconditions: Array.isArray(d.preconditions) ? d.preconditions.join(", ") : "",
+        params: Array.isArray(d.params) ? d.params.join(", ") : "",
+        steps: Array.isArray(d.steps) && d.steps.length
+          ? d.steps.map((s: Partial<WorkflowStep>) => ({
+            goal: String(s.goal || ""),
+            preferred_rung: (WORKFLOW_RUNGS.includes(s.preferred_rung as WorkflowRung) ? s.preferred_rung : "tool") as WorkflowRung,
+            fallback_hint: String(s.fallback_hint || ""),
+          }))
+          : [{ goal: "", preferred_rung: "tool", fallback_hint: "" }],
+      };
+      if (current === "workflows") render();
+    } else if (msg.type === "workflow_result") {
+      wfNotice = { ok: !!msg.ok, message: String(msg.message || "") };
+      if (current === "workflows") render();
+    } else if (msg.type === "workflow_chat_reply") {
+      wfChatBusy = false;
+      wfChatMessages.push({
+        role: "assistant",
+        text: String(msg.text || "Done."),
+        tools: Array.isArray(msg.tools) ? msg.tools : [],
+        ok: msg.ok !== false,
+      });
+      if (current === "workflows") {
+        render();
+        const logEl = document.getElementById("wf-chat-log");
+        if (logEl) logEl.scrollTop = logEl.scrollHeight;
+        (document.getElementById("wf-chat-input") as HTMLInputElement | null)?.focus();
+      }
     }
   };
 }
@@ -534,6 +916,21 @@ async function load() {
         summary: "Moved report.pdf to your Documents folder.",
         actions: [{ tool: "move_path", label: "Moving…", result: "Moved C:\\Users\\you\\Downloads\\report.pdf to C:\\Users\\you\\Documents\\report.pdf" }],
         undo_id: "u1", undo_label: "move report.pdf", undone: false, can_undo: true,
+      },
+    ];
+    workflowItems = [
+      {
+        slug: "morning-setup",
+        name: "Morning Setup",
+        description: "Open Chrome, start music in Spotify, and launch Claude and ChatGPT.",
+        preconditions: ["Google Chrome", "Spotify", "Claude", "ChatGPT"],
+        params: [],
+        steps: [
+          { goal: "Open Google Chrome", preferred_rung: "tool", fallback_hint: "Launch Chrome from Start menu" },
+          { goal: "Open Spotify and resume music playback", preferred_rung: "tool", fallback_hint: "Press media play/pause" },
+          { goal: "Open Claude app", preferred_rung: "tool", fallback_hint: "" },
+          { goal: "Open ChatGPT app", preferred_rung: "tool", fallback_hint: "" },
+        ],
       },
     ];
     setStatus(true);

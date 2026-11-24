@@ -191,9 +191,49 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
 
 .pill[data-state="done"] .glyph,
 .pill[data-state="stopped"] .glyph,
-.pill[data-state="confirm"] .glyph {
+.pill[data-state="confirm"] .glyph,
+.pill[data-state="recording"] .glyph {
   opacity: 1;
   scale: 1;
+}
+
+.pill[data-state="recording"] {
+  --h: 34px;
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 69 58 / 0.45),
+    0 2px 6px rgb(0 0 0 / 0.28),
+    0 10px 24px -8px rgb(0 0 0 / 0.5);
+}
+
+.pill[data-state="recording"] .line {
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgb(255 255 255 / 0.92);
+}
+
+.glyph .rec-ring {
+  fill: none;
+  stroke: rgb(255 69 58 / 0.45);
+  stroke-width: 1.8;
+  transform-origin: center;
+  animation: rec-pulse 1.6s var(--fade) infinite;
+}
+
+.glyph .rec-dot {
+  fill: var(--red);
+}
+
+@keyframes rec-pulse {
+  0%,
+  100% {
+    opacity: 0.75;
+    scale: 1;
+  }
+  50% {
+    opacity: 0.2;
+    scale: 1.18;
+  }
 }
 
 .glyph .disc {
@@ -300,6 +340,7 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
 .pill[data-state="speaking"] .line-row,
 .pill[data-state="done"] .line-row,
 .pill[data-state="stopped"] .line-row,
+.pill[data-state="recording"] .line-row,
 .pill[data-state="confirm"] .ask {
   opacity: 1;
   filter: blur(0);
@@ -666,7 +707,8 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
     --spring-time: 1ms;
   }
   .orb,
-  .glow-band {
+  .glow-band,
+  .glyph .rec-ring {
     animation: none;
   }
   .spot::after {

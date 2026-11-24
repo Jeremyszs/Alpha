@@ -149,8 +149,9 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 BROWSER_PAIRING_FILE = DATA_DIR / "browser-pairing.json"
 ADAPTERS_DIR = AGENT_DIR / "adapters"
 SKILLS_DIR = AGENT_DIR / "skills"
+WORKFLOWS_DIR = DATA_DIR / "workflows"
 TRASH_DIR = DATA_DIR / "trash"
 VOICES_DIR = DATA_DIR / "voices"
 MCP_CONFIG = ROOT_DIR / "mcp.json"
-for _d in (ADAPTERS_DIR, SKILLS_DIR, TRASH_DIR, VOICES_DIR):
+for _d in (ADAPTERS_DIR, SKILLS_DIR, WORKFLOWS_DIR, TRASH_DIR, VOICES_DIR):
     _d.mkdir(parents=True, exist_ok=True)

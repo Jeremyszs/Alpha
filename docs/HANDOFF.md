@@ -303,3 +303,40 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 5 (Engineering Quality & Distribution)** or **Phase 7 (Adaptive Recorded & AI-Authored Workflows)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-24 — Phase 7: Adaptive Recorded & AI-Authored Workflows
+
+### Status
+- `Done` (Demonstration recorder with password redaction, LLM distillation, full voice/text CRUD tools, adaptive playbook execution, Dynamic Island red recording indicator, Settings → Workflows pane + scoped "Edit with Deskai" chat, and unit tests all implemented and verified.)
+
+### Done
+- **Demonstration Recorder, Storage & LLM Distillation (`agent/src/deskai/config.py`, `agent/src/deskai/workflows.py`):**
+  - Added atomic JSON persistence under `~/.deskai/workflows/<slug>.json` (`name`, `slug`, `description`, `preconditions`, `params`, `steps` with `goal`, `preferred_rung` in `tool|shortcut|browser|uia|click`, `fallback_hint`, timestamps) with full CRUD (`list_workflows`, `get_workflow`, `save_workflow` including rename via `old_slug`, `delete_workflow`, `workflow_index`, `format_workflow_playbook`).
+  - Built `WorkflowRecorder` capturing physical click coordinates + UIA control metadata (`name`, `role`, `automation_id`, `is_password`) on `COM_POOL`, hotkeys, typed text bursts with strict password/secret field redaction (`[REDACTED]` via UIA `is_password` and sensitive control/window regexes + `sanitize_trace` defense-in-depth), foreground window transitions, and active Chrome URL via `browser_bridge` when connected.
+  - Added `distill_trace` calling `brain.think` to upgrade raw traces into flexible semantic workflow drafts (with deterministic `_fallback_distill` if the LLM is unreachable), emitting `workflow_draft` so the user names the workflow before saving.
+- **Full Agent CRUD & Adaptive Execution (`agent/src/deskai/tools/workflows.py`, `agent/src/deskai/tools/__init__.py`, `agent/src/deskai/tools/base.py`, `agent/src/deskai/prompt.py`):**
+  - Registered `list_workflows`, `get_workflow`, `start_workflow_recording`, `stop_workflow_recording`, `save_workflow`, `delete_workflow` (enforcing Python `risk="Delete workflow {name}?"` confirmation), and `run_workflow` in the `learning` tool group and expanded `_LEARNING_RE` routing.
+  - Wrapped workflow reads, distilled drafts, and `run_workflow` adaptive playbooks with `Result(..., untrusted=True)` and injected `Saved workflows (run_workflow):` into the cache-friendly static prefix of `prompt.py` via `escape_untrusted(workflow_index())`.
+- **Bus, Dynamic Island Recording Indicator & Scoped Workflow Assistant (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/main.ts`, `app/src/styles.css`, `app/src/settings.ts`, `app/src/settings.css`):**
+  - Added `bus.recording(active, events, status)` and wired Settings WebSocket handlers (`get_workflows`, `workflow_record_start`, `workflow_record_stop`, `workflow_save`, `workflow_delete`, `workflow_run`, `workflow_chat`) plus `panic()` stopping any active recording.
+  - Added non-activating red pulsing recording indicator (`data-state="recording"`) to the Dynamic Island (`app/src/main.ts`, `app/src/styles.css`) respecting `prefers-reduced-motion`.
+  - Added macOS System Settings-style **Workflows** sidebar pane (`#30b0c7` squircle icon) with Record/Stop, manual & recorded-draft editor, workflow cards (preconditions, params, color-coded rung badges, fallback hints, Run/Edit/Delete), and the toggleable **"Edit with Deskai"** text chat scoped strictly to `WORKFLOW_CHAT_TOOLS = {"list_workflows", "get_workflow", "save_workflow", "delete_workflow"}` (rejecting all desktop/execution tools) with live list refresh.
+- **Tests (`agent/tests/test_workflows.py`):**
+  - Added 7 unit tests covering CRUD/persistence/rename, `<untrusted>` wrapping & prompt escaping, `delete_workflow` confirmation gate & `learning` routing, trace capture + UIA + Chrome URL + password redaction, LLM distillation + secret redaction, scoped Workflow Assistant tool restriction, and Settings bus message flows.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (81 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 83 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 209ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live Windows desktop end-to-end smoke test of `pynput` demonstration recording + Settings "Edit with Deskai" against a live LLM endpoint (covered deterministically by unit tests).
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 8 (Personal Memory & Aliases)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.

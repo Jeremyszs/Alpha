@@ -878,3 +878,324 @@ body {
   font-size: 12.5px;
   color: var(--label);
 }
+
+/* ---------- workflows & scoped assistant chat ---------- */
+
+.wf-toolbar {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.btn-danger {
+  color: #fff;
+  background: var(--red);
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-danger:hover {
+  background: color-mix(in oklab, var(--red) 88%, #000);
+}
+
+.btn-danger-ghost {
+  color: var(--red);
+}
+
+.wf-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fff;
+  animation: wf-blink 1.2s var(--ease) infinite;
+}
+
+@keyframes wf-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.wf-slug {
+  margin-left: 6px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--label-2);
+}
+
+.wf-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wf-pill-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label-3);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.wf-pill {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--label);
+}
+
+.wf-pill-param {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
+.wf-steps {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.wf-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--fill);
+}
+
+.wf-step-num {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--label-2);
+  background: var(--group);
+  box-shadow: inset 0 0 0 0.5px var(--field-border);
+}
+
+.wf-rung {
+  flex: none;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  background: var(--group);
+  color: var(--label-2);
+}
+
+.wf-rung[data-rung="tool"] {
+  color: var(--green);
+  background: color-mix(in oklab, var(--green) 16%, transparent);
+}
+
+.wf-rung[data-rung="shortcut"] {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 15%, transparent);
+}
+
+.wf-rung[data-rung="browser"] {
+  color: #30b0c7;
+  background: color-mix(in oklab, #30b0c7 18%, transparent);
+}
+
+.wf-rung[data-rung="uia"] {
+  color: var(--orange);
+  background: color-mix(in oklab, var(--orange) 16%, transparent);
+}
+
+.wf-rung[data-rung="click"] {
+  color: var(--red);
+  background: color-mix(in oklab, var(--red) 14%, transparent);
+}
+
+.wf-step-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.wf-step-goal {
+  font-size: 13px;
+  color: var(--label);
+  word-break: break-word;
+}
+
+.wf-step-fallback {
+  font-size: 11.5px;
+  color: var(--label-2);
+}
+
+/* scoped Workflow Assistant chat */
+.wf-chat-panel {
+  gap: 10px;
+}
+
+.wf-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wf-chat-log {
+  max-height: 260px;
+  overflow-y: auto;
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--window);
+  box-shadow: inset 0 0 0 0.5px var(--separator);
+}
+
+.wf-chat-empty {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--label-2);
+}
+
+.wf-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wf-msg-user {
+  align-items: flex-end;
+}
+
+.wf-msg-assistant {
+  align-items: flex-start;
+}
+
+.wf-msg-bubble {
+  max-width: 86%;
+  padding: 7px 11px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wf-msg-user .wf-msg-bubble {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+.wf-msg-assistant .wf-msg-bubble {
+  color: var(--label);
+  background: var(--group);
+  box-shadow: inset 0 0 0 0.5px var(--field-border);
+}
+
+.wf-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--label-2);
+}
+
+.wf-msg-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wf-msg-tools code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--label-2);
+}
+
+.wf-chat-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* workflow manual / draft editor */
+.wf-editor {
+  gap: 10px;
+}
+
+.wf-ed-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.wf-ed-field {
+  display: grid;
+  gap: 4px;
+}
+
+.wf-ed-field span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+
+.wf-ed-field .field {
+  width: 100%;
+}
+
+.wf-ed-steps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--label);
+}
+
+.wf-ed-steps {
+  display: grid;
+  gap: 8px;
+}
+
+.wf-ed-step {
+  display: grid;
+  grid-template-columns: 22px 1.4fr 96px 1fr 22px;
+  align-items: center;
+  gap: 6px;
+}
+
+.wf-ed-goal,
+.wf-ed-rung,
+.wf-ed-hint {
+  width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-rec-dot {
+    animation: none;
+  }
+}

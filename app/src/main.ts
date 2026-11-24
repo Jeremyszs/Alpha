@@ -2,7 +2,7 @@ import "@fontsource-variable/inter/opsz.css";
 import { springEasing } from "./spring";
 
 type AgentState = "idle" | "listening" | "working" | "confirm" | "speaking";
-type ViewState = AgentState | "done" | "stopped";
+type ViewState = AgentState | "done" | "stopped" | "recording";
 
 type Msg =
   | { type: "state"; state: AgentState; text: string }
@@ -12,7 +12,8 @@ type Msg =
   | { type: "glow"; on: boolean }
   | { type: "marks"; items: Mark[] }
   | { type: "marks_remove"; ids: number[] }
-  | { type: "progress"; step: number; total: number; label?: string };
+  | { type: "progress"; step: number; total: number; label?: string }
+  | { type: "recording"; active: boolean; events?: number; status?: string };
 
 type Mark = { id?: number; x: number; y: number; w: number; h: number; label: string; note: string; tone: "point" | "problem" };
 type MonitorBounds = { left: number; top: number; width: number; height: number; dpi?: number; primary: boolean };
@@ -83,6 +84,7 @@ const GLYPHS: Partial<Record<ViewState, string>> = {
   done: DISC + '<path class="mark" d="m7.2 12.4 3.2 3.1 6.4-6.9"/>',
   stopped: DISC + '<rect x="8" y="8" width="8" height="8" rx="1.6" fill="#fff"/>',
   confirm: DISC + '<path class="mark" d="M12 7v6.2"/><circle cx="12" cy="16.6" r="1.35" fill="#fff"/>',
+  recording: '<circle class="rec-ring" cx="12" cy="12" r="9"/><circle class="rec-dot" cx="12" cy="12" r="5"/>',
 };
 
 // ---------------------------------------------------------------- pill state
@@ -91,6 +93,8 @@ let view: ViewState = "idle";
 let settleTimer = 0;
 let currentLineText = "";
 let progressText = "";
+let recordingActive = false;
+let recordingLabel = "REC";
 
 // Off-screen twin of .line, so the island sizes to the real rendered text.
 const ruler = document.createElement("span");
@@ -139,6 +143,14 @@ function show(next: ViewState, text = "") {
   pill.setAttribute("aria-label", text || next);
 }
 
+function showIdleOrRecording() {
+  if (recordingActive) {
+    show("recording", recordingLabel);
+  } else {
+    show("idle");
+  }
+}
+
 function onState(state: AgentState, text: string) {
   if (isSecondaryMonitor) return;
   clearTimeout(settleTimer);
@@ -147,17 +159,31 @@ function onState(state: AgentState, text: string) {
     if (text === "Stopped") {
       onCaption("");
       show("stopped", "Stopped");
-      settleTimer = window.setTimeout(() => show("idle"), 1400);
+      settleTimer = window.setTimeout(showIdleOrRecording, 1400);
     } else if (view === "working" || view === "speaking") {
       show("done", "Done");
-      settleTimer = window.setTimeout(() => show("idle"), 1100);
+      settleTimer = window.setTimeout(showIdleOrRecording, 1100);
     } else {
-      show("idle");
+      showIdleOrRecording();
     }
     return;
   }
   if (state === "listening") levels.fill(0);
   show(state, text || (state === "working" ? "Working…" : ""));
+}
+
+function onRecording(active: boolean, events = 0, status = "") {
+  if (isSecondaryMonitor) return;
+  recordingActive = active;
+  recordingLabel = status || (events > 0 ? `Recording · ${events}` : "Recording");
+  if (active) {
+    if (view === "idle" || view === "recording" || view === "done") {
+      clearTimeout(settleTimer);
+      show("recording", recordingLabel);
+    }
+  } else if (view === "recording") {
+    show("idle");
+  }
 }
 
 function onProgress(step: number, total: number, label = "") {
@@ -361,6 +387,8 @@ function handle(msg: Msg) {
       return removeMarks(msg.ids ?? []);
     case "progress":
       return onProgress(msg.step, msg.total, msg.label ?? "");
+    case "recording":
+      return onRecording(Boolean(msg.active), msg.events ?? 0, msg.status ?? "");
   }
 }
 
@@ -392,6 +420,7 @@ async function connect() {
     onCaption("");
     clearProgress();
     clearMarks();
+    onRecording(false);
     setTimeout(connect, 1500);
   };
 }

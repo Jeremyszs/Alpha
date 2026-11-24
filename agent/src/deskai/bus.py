@@ -14,12 +14,30 @@ Agent -> UI messages (JSON):
   {"type": "history", "items": [dict]}       recent completed commands for Settings -> Activity
   {"type": "undo_result", "id": str, "ok": bool, "message": str}
                                              result of a one-click Undo request
+  {"type": "recording", "active": bool, "events": int, "status": str}
+                                             workflow demonstration recorder indicator
+  {"type": "workflows", "items": [dict]}     saved adaptive workflows for Settings -> Workflows
+  {"type": "workflow_draft", "draft": dict}  distilled workflow draft awaiting user name/save
+  {"type": "workflow_result", "ok": bool, "action": str, "message": str}
+                                             result of a Settings workflow CRUD/run action
+  {"type": "workflow_chat_reply", "id": str, "role": "assistant", "text": str, "tools": [str], "ok": bool}
+                                             reply from the scoped Workflow Assistant chat
 
 UI -> agent messages:
   {"type": "panic"}                          stop everything
   {"type": "command", "text": str}           typed command (tray / Spotlight / dev)
   {"type": "get_history"}                    request recent Activity history
   {"type": "undo", "id": str}                trigger one-click Undo by undo_id (or latest if empty)
+  {"type": "get_workflows"}                  request saved workflows + recorder status
+  {"type": "workflow_record_start"}          start demonstration recording from Settings
+  {"type": "workflow_record_stop"}           stop demonstration recording and distill draft
+  {"type": "workflow_save", "workflow": dict, "old_slug": str?}
+                                             create/update/rename a workflow from Settings
+  {"type": "workflow_delete", "slug": str}   delete a workflow from Settings
+  {"type": "workflow_run", "slug": str, "params": dict?}
+                                             run a saved workflow adaptively via the agent loop
+  {"type": "workflow_chat", "text": str, "reset": bool?}
+                                             scoped Workflow Assistant text chat message
 
 Only clients that know the token can connect, and browser origins are refused,
 so a web page cannot drive the agent through localhost.
@@ -52,6 +70,7 @@ class Bus:
         self.token = settings.ws_token or secrets.token_urlsafe(24)
         self.on_message: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self._last_state: dict[str, Any] = {"type": "state", "state": "idle", "text": ""}
+        self._last_recording: dict[str, Any] = {"type": "recording", "active": False, "events": 0, "status": ""}
         self.loop: asyncio.AbstractEventLoop | None = None
 
     # -- outbound ---------------------------------------------------------
@@ -70,6 +89,8 @@ class Bus:
         msg = {"type": type_, **payload}
         if type_ == "state":
             self._last_state = msg
+        elif type_ == "recording":
+            self._last_recording = msg
         if not self.clients:
             return
         data = json.dumps(msg)
@@ -91,6 +112,9 @@ class Bus:
     def progress(self, step: int, total: int, label: str = "") -> None:
         self.emit("progress", step=int(step), total=int(total), label=label)
 
+    def recording(self, active: bool, *, events: int = 0, status: str = "") -> None:
+        self.emit("recording", active=bool(active), events=int(events), status=status)
+
     # -- server -----------------------------------------------------------
     def _check(self, conn: ServerConnection, request: Request) -> Response | None:
         origin = request.headers.get("Origin")
@@ -103,6 +127,8 @@ class Bus:
     async def _handler(self, ws: ServerConnection) -> None:
         self.clients.add(ws)
         await self._send(ws, json.dumps(self._last_state))
+        if self._last_recording.get("active"):
+            await self._send(ws, json.dumps(self._last_recording))
         try:
             async for raw in ws:
                 try:
