@@ -19,28 +19,37 @@
       <circle class="ghost-ring" cx="32" cy="32" r="14" />
     </svg>
 
-    <div class="stage">
-      <div class="pill" id="pill" data-state="idle" role="status" aria-live="polite">
-        <span class="lead" aria-hidden="true">
-          <span class="orb" id="orb"></span>
-          <svg class="glyph" id="glyph" viewBox="0 0 24 24"></svg>
-        </span>
-        <div class="body">
-          <canvas class="wave" id="wave" width="240" height="40" aria-hidden="true"></canvas>
-          <div class="line-row" id="line-row">
-            <p class="line" id="line"></p>
-            <span class="progress" id="progress"></span>
-          </div>
-          <div class="ask" id="ask">
-            <p class="question" id="question"></p>
-            <p class="answers">
-              <span class="chip">Say “No”</span>
-              <span class="chip chip-yes">Say “Yes”</span>
-            </p>
+    <div class="dock" id="dock" data-on="0">
+      <div class="dock-stage" id="dock-stage">
+        <svg class="dock-edge" id="dock-edge-svg" aria-hidden="true">
+          <path id="dock-edge" />
+        </svg>
+
+        <svg class="hook" id="hook" aria-hidden="true">
+          <path class="hook-vis" id="hook-vis" />
+          <path class="hook-hit" id="hook-hit" />
+        </svg>
+
+        <div class="panel-card" id="panel-card" aria-hidden="true"></div>
+
+        <div class="panel" id="panel" data-state="idle" role="status" aria-live="polite">
+          <div class="p-head"><b id="p-name">Deskai</b><span id="p-state"></span></div>
+          <canvas class="wave" id="wave" width="268" height="30" aria-hidden="true"></canvas>
+          <p class="p-line" id="line"></p>
+          <p class="p-sub" id="progress"></p>
+          <div class="p-ask" id="ask">
+            <p class="p-hint">Say <b>Yes</b> or <b>No</b></p>
           </div>
         </div>
+
+        <button class="seat" id="seat-main" type="button" data-state="idle" aria-label="Deskai" aria-expanded="false"></button>
+        <button class="seat quiet" id="seat-stop" type="button" aria-label="Stop what Deskai is doing" title="Stop">
+          <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="seat quiet" id="seat-settings" type="button" aria-label="Open Deskai settings" title="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2.1 1.2M17.7 15.3l2.1 1.2M4.2 16.5l2.1-1.2M17.7 8.7l2.1-1.2"/></svg>
+        </button>
       </div>
-      <p class="caption" id="caption"></p>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

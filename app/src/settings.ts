@@ -1,4 +1,4 @@
-import "@fontsource-variable/inter/opsz.css";
+import { applyFont, FONT_CHOICES, initUiPrefs } from "./ui-prefs";
 
 // ------------------------------------------------------------------ schema
 
@@ -27,6 +27,7 @@ const ICONS = {
   schedules: '<circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.8 1.6M5.2 4.8 3.5 6.5M18.8 4.8l1.7 1.7"/>',
   activity: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
+  appearance: '<path d="M4 7h16M4 12h10M4 17h13"/><path d="M20 4v16"/>',
 };
 
 const KEYS: [string, string][] = [
@@ -53,6 +54,20 @@ const PAGES: Page[] = [
       { title: "Interrupting", fields: [
         { kind: "toggle", key: "DESKAI_BARGE_IN", label: "Stop when I talk", hint: "Start speaking while it answers and it stops to listen" },
         { kind: "segmented", key: "DESKAI_BARGE_IN_SENSITIVITY", label: "Sensitivity", hint: "Strict ignores more background noise", options: [["1.3", "Easy"], ["1.6", "Normal"], ["2.2", "Strict"]] },
+      ] },
+    ],
+  },
+  {
+    id: "appearance", title: "Appearance", blurb: "The font, and the dock on your screen.", tint: "#8e8e93", icon: ICONS.appearance,
+    groups: [
+      { title: "Font", note: "Applies to Settings, the dock and the command bar.", fields: [
+        { kind: "select", key: "DESKAI_UI_FONT", label: "Interface font", options: FONT_CHOICES.map((f) => [f.id, f.name] as [string, string]) },
+        { kind: "custom", id: "fontsample" },
+      ] },
+      { title: "Dock", note: "Drag the curved handle under the dock to move it. Pull it toward another side of the screen and it moves there by itself.", fields: [
+        { kind: "toggle", key: "DESKAI_DOCK_AUTOHIDE", label: "Hide when idle", hint: "Slides into the screen edge and slides back out when your cursor gets close" },
+        { kind: "custom", id: "dockmonitor" },
+        { kind: "custom", id: "dockreset" },
       ] },
     ],
   },
@@ -208,6 +223,9 @@ type HotkeyStatus = { command: HotkeySlotStatus; panic: HotkeySlotStatus };
 
 const MEMORY_CATEGORIES = ["general", "alias", "preference", "path", "contact", "app"];
 const HOTKEY_KEYS = new Set(["DESKAI_COMMAND_HOTKEY", "DESKAI_PANIC_HOTKEY"]);
+const LIVE_KEYS = new Set([...HOTKEY_KEYS, "DESKAI_UI_FONT", "DESKAI_DOCK_AUTOHIDE", "DESKAI_DOCK_MONITOR"]);
+type MonitorEntry = { index: number; primary: boolean; width: number; height: number };
+let monitorList: MonitorEntry[] = [];
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 let saved: Values = {};
@@ -259,13 +277,19 @@ const onlyHotkeysDirty = () => {
   return keys.length > 0 && keys.every((k) => HOTKEY_KEYS.has(k));
 };
 
+const onlyLiveDirty = () => {
+  const keys = dirtyKeys();
+  return keys.length > 0 && keys.every((k) => LIVE_KEYS.has(k));
+};
+
 function updateSavebar() {
   const isDirty = dirty();
   savebar.classList.toggle("on", isDirty);
   const apply = $<HTMLButtonElement>("apply");
   if (!apply.disabled) {
-    apply.textContent = onlyHotkeysDirty() ? "Apply Shortcuts" : "Apply and Restart";
+    apply.textContent = onlyHotkeysDirty() ? "Apply Shortcuts" : onlyLiveDirty() ? "Apply" : "Apply and Restart";
   }
+  $("savebar-note").textContent = onlyLiveDirty() ? "Changes apply right away." : "Changes apply when the assistant restarts.";
 }
 
 function set(key: string, value: string, rerender = false) {
@@ -325,6 +349,25 @@ function fieldHtml(f: Field): string {
 }
 
 function customHtml(id: string): string {
+  if (id === "fontsample") {
+    return `<div class="row stack"><p class="font-sample">Open Notepad and start a new tab.<br>Delete 3 files from Downloads? 0123456789</p></div>`;
+  }
+  if (id === "dockmonitor") {
+    const cur = values.DESKAI_DOCK_MONITOR ?? "0";
+    const list = monitorList.length ? monitorList : [{ index: 0, primary: true, width: 0, height: 0 }];
+    const opts = list.map((m) => {
+      const name = m.primary ? "Main display" : `Display ${m.index + 1}`;
+      const size = m.width ? ` (${m.width} × ${m.height})` : "";
+      return `<option value="${m.index}" ${String(m.index) === cur ? "selected" : ""}>${esc(name + size)}</option>`;
+    }).join("");
+    const single = list.length <= 1;
+    return `<div class="row">${labelHtml("Screen", single ? "Only one display is connected" : "Which display the dock lives on")}<div class="row-control">
+      <select class="select" data-key="DESKAI_DOCK_MONITOR" aria-label="Screen for the dock" ${single ? "disabled" : ""}>${opts}</select></div></div>`;
+  }
+  if (id === "dockreset") {
+    return `<div class="row">${labelHtml("Dock position", "Put the dock back on the right edge, centered")}<div class="row-control">
+      <button class="btn btn-small" type="button" data-action="dock-reset">Reset position</button></div></div>`;
+  }
   if (id === "hotkeys") {
     const cmdVal = values.DESKAI_COMMAND_HOTKEY ?? "";
     const panicVal = values.DESKAI_PANIC_HOTKEY ?? "";
@@ -839,6 +882,7 @@ content.addEventListener("input", (e) => {
     const f = PAGES.flatMap((p) => p.groups.flatMap((g) => g.fields)).find((x) => "key" in x && x.key === key) as { unit?: string } | undefined;
     out.textContent = `${el.value}${f?.unit ?? ""}`;
   }
+  if (key === "DESKAI_UI_FONT") applyFont(el.value);
   set(key, el.value, el.tagName === "SELECT");
 });
 
@@ -959,6 +1003,8 @@ content.addEventListener("click", (e) => {
   const action = t.closest<HTMLButtonElement>("[data-action]")?.dataset.action;
   if (action === "apply-hotkeys") {
     void applyHotkeysLive();
+  } else if (action === "dock-reset") {
+    void call("dock_reset").catch(() => undefined);
   } else if (action === "probe") {
     probe = "running";
     send({ type: "probe" });
@@ -1161,6 +1207,7 @@ async function applyHotkeysLive() {
 
 $("revert").addEventListener("click", () => {
   values = { ...saved };
+  applyFont(saved.DESKAI_UI_FONT ?? "system");
   hotkeyRecordingKey = null;
   hotkeyNotice = null;
   updateSavebar();
@@ -1169,9 +1216,9 @@ $("revert").addEventListener("click", () => {
 
 $("apply").addEventListener("click", async () => {
   const apply = $<HTMLButtonElement>("apply");
-  const hotkeysOnly = onlyHotkeysDirty();
+  const liveOnly = onlyLiveDirty();
   apply.disabled = true;
-  apply.textContent = hotkeysOnly ? "Applying…" : "Restarting…";
+  apply.textContent = liveOnly ? "Applying…" : "Restarting…";
   const changed = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== (saved[k] ?? "")));
   const touchesHotkeys = Object.keys(changed).some((k) => HOTKEY_KEYS.has(k));
   try {
@@ -1183,12 +1230,12 @@ $("apply").addEventListener("click", async () => {
         if ("DESKAI_PANIC_HOTKEY" in changed) values.DESKAI_PANIC_HOTKEY = status.panic.configured;
         hotkeyNotice = { ok: true, message: "Shortcuts applied live without restarting." };
       }
-      if (!hotkeysOnly) {
+      if (!liveOnly) {
         await call("agent_restart");
       }
     }
     saved = { ...values };
-    if (!hotkeysOnly) {
+    if (!liveOnly) {
       probe = null;
       mics = null;
     }
@@ -1391,9 +1438,11 @@ async function connect() {
 }
 
 async function load() {
+  void initUiPrefs();
   if (inTauri) {
     const res = await call<{ values: Values }>("settings_load");
     saved = res.values;
+    monitorList = await call<MonitorEntry[]>("monitors_list").catch(() => []);
     hotkeyStatus = await call<HotkeyStatus>("hotkeys_status").catch(() => null);
     if (hotkeyStatus) {
       const errs = [hotkeyStatus.command.error, hotkeyStatus.panic.error].filter(Boolean);
@@ -1468,6 +1517,7 @@ async function load() {
         enabled: true,
       },
     ];
+    monitorList = [{ index: 0, primary: true, width: 1920, height: 1080 }, { index: 1, primary: false, width: 2560, height: 1440 }];
     setStatus(true);
     const page = new URLSearchParams(location.search).get("page");
     if (page) current = page;
@@ -1478,6 +1528,9 @@ async function load() {
   saved.DESKAI_BARGE_IN_SENSITIVITY ??= "1.6";
   saved.DESKAI_COMMAND_HOTKEY ??= "Ctrl+Alt+Space";
   saved.DESKAI_PANIC_HOTKEY ??= "";
+  saved.DESKAI_UI_FONT ||= "system";
+  saved.DESKAI_DOCK_AUTOHIDE ||= "1";
+  saved.DESKAI_DOCK_MONITOR ||= "0";
   values = { ...saved };
   updateSavebar();
   render();

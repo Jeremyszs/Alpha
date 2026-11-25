@@ -17,8 +17,8 @@ use windows::Win32::Foundation::{
     POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -27,7 +27,7 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
@@ -36,14 +36,15 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW,
-    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     IsWindowVisible, KillTimer, PostMessageW, RegisterClassW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, GWL_STYLE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE,
     GWLP_USERDATA, HWND_TOPMOST, MSG, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_APP, WM_DEVICECHANGE,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::hotkeys::{HotkeySlotStatus, HotkeySpec, HotkeyStatus};
@@ -110,8 +111,13 @@ fn primary_handle() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
-fn primary_rect() -> RECT {
-    monitor_rect(primary_handle())
+/// Cursor position in physical screen pixels.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    let mut p = POINT::default();
+    unsafe {
+        GetCursorPos(&mut p).ok()?;
+    }
+    Some((p.x, p.y))
 }
 
 pub fn primary_bounds() -> MonitorBounds {
@@ -209,16 +215,52 @@ pub fn plan_overlay_reconciliation(
     }
 }
 
-/// Never take focus, stay out of Alt+Tab, sit above everything, and cover the
-/// given monitor bounds. Tauri already made the window click-through.
+/// Never take focus, stay out of Alt+Tab, sit above everything, stay click-through
+/// by default, and cover the given monitor bounds.
 pub fn make_overlay_bounds(raw: isize, b: MonitorBounds) {
     let h = hwnd(raw);
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        let add = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize;
+        let add = (WS_EX_NOACTIVATE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TOPMOST.0
+            | WS_EX_LAYERED.0
+            | WS_EX_TRANSPARENT.0) as isize;
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | add);
     }
     show_bounds(raw, b);
+}
+
+/// Toggle click-through on an overlay HWND directly via `GWL_EXSTYLE`.
+///
+/// Using Tauri/tao's `set_ignore_cursor_events` at runtime runs tao's
+/// `WindowFlags::apply_diff`, which hides windows created with `visible: false`
+/// (since `show_bounds` shows them via raw Win32 `ShowWindow`) and overwrites
+/// `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`. Toggling `WS_EX_TRANSPARENT` directly
+/// preserves visibility, layered composition, and no-activate styles.
+pub fn set_click_through(raw: isize, ignore: bool) {
+    let h = hwnd(raw);
+    unsafe {
+        let mut ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let keep = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize;
+        let click_through = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
+        ex |= keep;
+        if ignore {
+            ex |= click_through;
+        } else {
+            ex &= !click_through;
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
 }
 
 /// Fit both the Win32 HWND and Tauri/WebView2 controller to exact physical monitor
@@ -287,70 +329,28 @@ fn hide(raw: isize) {
 #[serde(rename_all = "lowercase")]
 enum Visibility {
     Normal,
-    Covered,
     Hidden,
 }
 
-fn class_name(h: HWND) -> String {
-    let mut buf = [0u16; 128];
-    let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..n])
-}
-
-fn classify(own: HWND) -> Visibility {
+/// The overlay hides only for exclusive fullscreen games and presentation mode,
+/// where nothing can be drawn over the content anyway. Borderless fullscreen apps
+/// (browsers in F11, Electron apps, video players) keep the dock on top.
+fn classify() -> Visibility {
     unsafe {
         if let Ok(state) = SHQueryUserNotificationState() {
             if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
                 return Visibility::Hidden;
             }
         }
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() || fg == own {
-            return Visibility::Normal;
-        }
-        let class = class_name(fg);
-        if matches!(
-            class.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        ) {
-            return Visibility::Normal;
-        }
-        let mut r = RECT::default();
-        if GetWindowRect(fg, &mut r).is_err() {
-            return Visibility::Normal;
-        }
-        let mon = monitor_rect(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST));
-        let primary = primary_rect();
-        let on_primary = mon.left == primary.left && mon.top == primary.top;
-        let covers = r.left <= mon.left
-            && r.top <= mon.top
-            && r.right >= mon.right
-            && r.bottom >= mon.bottom;
-        let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
-        // Borderless fullscreen (games, video) has no caption; a maximized
-        // window with an auto-hide taskbar does.
-        if on_primary && covers && style & WS_CAPTION.0 != WS_CAPTION.0 {
-            return Visibility::Hidden;
-        }
-        // Does the foreground window sit behind the pill area at top-center?
-        // The pill is laid out in CSS pixels; window rects are physical, so
-        // scale by the display zoom (1.25 at 125%).
-        let scale = GetDpiForWindow(own).max(96) as i32;
-        let px = |css: i32| css * scale / 96;
-        let cx = (primary.left + primary.right) / 2;
-        let zone = RECT {
-            left: cx - px(300),
-            top: primary.top,
-            right: cx + px(300),
-            bottom: primary.top + px(80),
-        };
-        let overlaps =
-            r.left < zone.right && r.right > zone.left && r.top < zone.bottom && r.bottom > zone.top;
-        if overlaps {
-            Visibility::Covered
-        } else {
-            Visibility::Normal
-        }
+    }
+    Visibility::Normal
+}
+
+/// Put an overlay back at the top of the always-on-top band. Another app that sets
+/// itself topmost later would otherwise end up above the dock.
+pub fn raise_topmost(raw: isize) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(raw), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -359,7 +359,7 @@ pub fn watch_visibility(raw: isize, window: WebviewWindow) {
         let mut last = Visibility::Normal;
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            let now = classify(hwnd(raw));
+            let now = classify();
             if now == last {
                 continue;
             }

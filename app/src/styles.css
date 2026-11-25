@@ -1,5 +1,6 @@
-/* Deskai overlay, in Apple's language: a true-black island that springs
-   between states, a Siri orb, and an Apple Intelligence edge glow. */
+/* Deskai overlay: OpenBot-style liquid pitch-black dock on a screen edge,
+   flared SVG silhouette, metaball goo panel emergence, borderless edge strip,
+   and the edge glow, ghost cursor and "show me" marks around them. */
 
 @property --angle {
   syntax: "<angle>";
@@ -8,30 +9,28 @@
 }
 
 :root {
+  --dock-fill: #000;
   --island: #000;
+  --raised: #141414;
   --label: #fff;
-  --label-2: rgb(235 235 245 / 0.62);
-  --fill: rgb(118 118 128 / 0.32);
+  --label-2: #dcdcdc;
+  --muted: #979797;
+  --fill: rgb(255 255 255 / 0.08);
 
-  --blue: #0a84ff;
-  --green: #30d158;
-  --orange: #ff9f0a;
-  --red: #ff453a;
-
-  /* Apple Intelligence palette, used only by the glow and the orb */
-  --ai-1: #bc82f3;
-  --ai-2: #f5b9ea;
-  --ai-3: #8d9fff;
-  --ai-4: #ff6778;
-  --ai-5: #ffba71;
-  --ai-6: #c686ff;
+  --blue: #007cf7;
+  --green: #31cf76;
+  --orange: #ff9412;
+  --red: #ff4a55;
+  --cyan: #5ac8fa;
 
   --spring: cubic-bezier(0.2, 0.9, 0.25, 1.08); /* replaced at runtime by a real spring curve */
   --spring-time: 560ms;
-  --fade: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --fade: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   color-scheme: dark;
-  font-family: "Inter Variable", system-ui, sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-optical-sizing: auto;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
@@ -52,439 +51,420 @@ body {
   cursor: default;
 }
 
-/* ---------- stage ---------- */
+/* ---------- dock container ---------- */
 
-body[data-role="monitor"] .stage {
-  display: none;
-}
-
-.stage {
+.dock {
   position: fixed;
-  top: 10px;
-  left: 50%;
-  translate: -50% 0;
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  transform-origin: 50% 0;
-  transition:
-    scale var(--spring-time) var(--spring),
-    opacity 300ms var(--fade);
+  inset: 0;
+  display: none;
+  pointer-events: none;
 }
 
-body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
-  scale: 0.7;
-  opacity: 0.45;
+.dock[data-on="1"] {
+  display: block;
 }
 
-/* ---------- the island ---------- */
+.dock-stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  will-change: transform;
+}
 
-.pill {
-  --w: 10px;
-  --h: 10px;
-  --r: 999px;
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: var(--w);
-  height: var(--h);
+/* ---------- Dock silhouette + floating card ---------- */
+
+.dock-edge {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: var(--dock-fill);
+  pointer-events: none;
+}
+
+.panel-card {
+  position: absolute;
+  display: none;
+  background: var(--dock-fill);
+  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.45);
+  pointer-events: none;
+}
+
+/* ---------- OpenBot edge strip (when tucked / minimized: pure black, no white outline) ---------- */
+
+.strip {
+  position: fixed;
   padding: 0;
-  border-radius: var(--r);
   overflow: hidden;
-  color: var(--label);
-  background: var(--island);
-  /* a hair of light on the rim keeps black-on-black visible */
-  box-shadow:
-    inset 0 0 0 0.5px rgb(255 255 255 / 0.14),
-    0 2px 6px rgb(0 0 0 / 0.22),
-    0 12px 32px -8px rgb(0 0 0 / 0.5);
+  border: 0;
+  background: var(--dock-fill);
+  opacity: 0;
+  pointer-events: none;
   transition:
-    width var(--spring-time) var(--spring),
-    height var(--spring-time) var(--spring),
-    border-radius var(--spring-time) var(--spring),
-    padding var(--spring-time) var(--spring);
+    width 120ms var(--ease-out),
+    height 120ms var(--ease-out),
+    left 120ms var(--ease-out),
+    top 120ms var(--ease-out),
+    opacity 120ms var(--ease-out) 120ms;
 }
 
-.pill[data-state="idle"] {
-  box-shadow:
-    inset 0 0 0 0.5px rgb(255 255 255 / 0.32),
-    0 1px 3px rgb(0 0 0 / 0.4);
+.strip[data-shown="1"] {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: pointer;
+  transition:
+    width 120ms var(--ease-out),
+    height 120ms var(--ease-out),
+    left 120ms var(--ease-out),
+    top 120ms var(--ease-out),
+    opacity 120ms var(--ease-out) 200ms;
 }
 
-.pill:not([data-state="idle"]) {
-  --h: 40px;
-  padding: 0 18px 0 8px;
+/* Subtle shimmer wave when Deskai needs attention while tucked */
+.strip::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(255 255 255 / 0.28),
+    transparent
+  );
+  opacity: 0;
+  pointer-events: none;
+  translate: 0 110%;
+  transition: opacity 200ms var(--ease-out);
 }
 
-.pill[data-state="listening"] {
-  --w: 200px;
+.strip[data-asks="1"]::after {
+  opacity: 1;
+  animation: strip-wave 2.24s cubic-bezier(0.45, 0, 0.25, 1) infinite;
 }
 
-.pill[data-state="confirm"] {
-  --h: 112px;
-  --r: 32px;
-  align-items: flex-start;
-  padding: 12px 14px 14px 12px;
+@keyframes strip-wave {
+  0% {
+    translate: 0 105%;
+  }
+  100% {
+    translate: 0 -105%;
+  }
 }
 
-/* ---------- leading element: orb or status glyph ---------- */
+/* ---------- seats (circular 38px seats with crisp hover/open scale) ---------- */
 
-.lead {
-  position: relative;
-  flex: none;
+.seat {
+  position: absolute;
+  left: 0;
+  top: 0;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  opacity: 1;
-  transition: opacity 200ms var(--fade);
-}
-
-.pill[data-state="idle"] .lead {
-  opacity: 0;
-}
-
-.orb {
-  --level: 0;
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 35% 30%, rgb(255 255 255 / 0.85), transparent 38%),
-    conic-gradient(from var(--angle), var(--ai-3), var(--ai-1), var(--ai-2), var(--ai-4), var(--ai-5), var(--ai-6), var(--ai-3));
-  filter: saturate(1.15);
-  scale: calc(0.82 + var(--level) * 0.3);
-  opacity: 0;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  color: var(--label);
+  background: var(--raised);
+  pointer-events: auto;
+  cursor: pointer;
+  transform-origin: 50% 50%;
   transition:
-    opacity 240ms var(--fade),
-    scale 90ms linear;
-  animation: spin 4s linear infinite;
+    background 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    scale 180ms var(--ease-out);
 }
 
-.pill[data-state="listening"] .orb,
-.pill[data-state="working"] .orb,
-.pill[data-state="speaking"] .orb {
-  opacity: 1;
+.seat:hover {
+  background: #202020;
+  scale: 1.06;
 }
 
-.pill[data-state="working"] .orb {
-  animation-duration: 1.6s;
+.seat:active {
+  scale: 0.92;
 }
 
-@keyframes spin {
-  to {
-    --angle: 360deg;
-  }
+.seat[data-open="1"] {
+  scale: 1.1;
 }
 
-.glyph {
-  position: relative;
-  width: 24px;
-  height: 24px;
-  opacity: 0;
-  scale: 0.6;
-  transition:
-    opacity 200ms var(--fade),
-    scale var(--spring-time) var(--spring);
-}
-
-.pill[data-state="done"] .glyph,
-.pill[data-state="stopped"] .glyph,
-.pill[data-state="confirm"] .glyph,
-.pill[data-state="recording"] .glyph,
-.pill[data-state="watching"] .glyph,
-.pill[data-state="notification"] .glyph {
-  opacity: 1;
-  scale: 1;
-}
-
-.pill[data-state="recording"] {
-  --h: 34px;
-  box-shadow:
-    inset 0 0 0 0.5px rgb(255 69 58 / 0.45),
-    0 2px 6px rgb(0 0 0 / 0.28),
-    0 10px 24px -8px rgb(0 0 0 / 0.5);
-}
-
-.pill[data-state="recording"] .line {
-  font-size: 13.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: rgb(255 255 255 / 0.92);
-}
-
-.pill[data-state="watching"] {
-  --h: 32px;
-  box-shadow:
-    inset 0 0 0 0.5px rgb(90 200 250 / 0.38),
-    0 2px 6px rgb(0 0 0 / 0.24),
-    0 10px 24px -8px rgb(0 0 0 / 0.46);
-}
-
-.pill[data-state="watching"] .line {
-  font-size: 13px;
-  font-weight: 560;
-  color: rgb(235 245 255 / 0.88);
-}
-
-.glyph .watch-ring {
+.seat svg {
+  width: 18px;
+  height: 18px;
   fill: none;
-  stroke: rgb(90 200 250 / 0.45);
-  stroke-width: 1.6;
-  transform-origin: center;
-  animation: watch-pulse 2.4s var(--fade) infinite;
-}
-
-.glyph .watch-dot {
-  fill: #5ac8fa;
-}
-
-@keyframes watch-pulse {
-  0%,
-  100% {
-    opacity: 0.7;
-    scale: 0.96;
-  }
-  50% {
-    opacity: 0.22;
-    scale: 1.16;
-  }
-}
-
-.glyph .rec-ring {
-  fill: none;
-  stroke: rgb(255 69 58 / 0.45);
+  stroke: currentColor;
   stroke-width: 1.8;
-  transform-origin: center;
-  animation: rec-pulse 1.6s var(--fade) infinite;
-}
-
-.glyph .rec-dot {
-  fill: var(--red);
-}
-
-@keyframes rec-pulse {
-  0%,
-  100% {
-    opacity: 0.75;
-    scale: 1;
-  }
-  50% {
-    opacity: 0.2;
-    scale: 1.18;
-  }
-}
-
-.glyph .disc {
-  fill: var(--tint, var(--blue));
-}
-.glyph .mark {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 2.4;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.pill[data-state="done"] {
-  --tint: var(--green);
-}
-.pill[data-state="stopped"] {
-  --tint: var(--red);
-}
-.pill[data-state="confirm"] {
-  --tint: var(--orange);
-}
-.pill[data-state="notification"] {
-  --tint: var(--orange);
+  pointer-events: none;
 }
 
-/* the check draws itself in */
-.pill[data-state="done"] .glyph .mark {
-  stroke-dasharray: 20;
-  stroke-dashoffset: 20;
-  animation: draw 420ms 120ms var(--fade) forwards;
+.seat.quiet {
+  background: transparent;
+  color: var(--muted);
 }
 
-@keyframes draw {
+.seat.quiet:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+
+.seat[data-state="listening"] {
+  color: var(--blue);
+  background: rgb(0 124 247 / 0.2);
+}
+
+.seat[data-state="listening"]::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--blue);
+  opacity: 0.5;
+  animation: ping 1.4s var(--fade) infinite;
+}
+
+@keyframes ping {
+  from {
+    scale: 0.92;
+    opacity: 0.7;
+  }
   to {
-    stroke-dashoffset: 0;
+    scale: 1.2;
+    opacity: 0;
   }
 }
 
-/* ---------- body views ---------- */
-
-.body {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
+.seat[data-state="working"] {
+  color: var(--blue);
 }
 
-.wave,
-.line-row,
-.ask {
+.seat[data-state="working"]::before {
+  content: "";
   position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--blue);
+  animation: turn 800ms linear infinite;
+}
+
+@keyframes turn {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.seat[data-state="speaking"] {
+  color: var(--blue);
+}
+
+.seat[data-state="done"] {
+  color: var(--green);
+}
+
+.seat[data-state="stopped"] {
+  color: var(--red);
+}
+
+.seat[data-state="confirm"],
+.seat[data-state="notification"] {
+  color: var(--orange);
+}
+
+.seat[data-state="confirm"]::after,
+.seat[data-state="notification"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--orange);
+  border: 2px solid #000;
+}
+
+.seat[data-state="recording"] {
+  color: var(--red);
+}
+
+.seat[data-state="recording"]::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid var(--red);
+  opacity: 0.45;
+  animation: ping 1.6s var(--fade) infinite;
+}
+
+.seat[data-state="watching"] {
+  color: var(--cyan);
+}
+
+/* ---------- OpenBot drag handle: pure black arc nestled in the bottom flare ---------- */
+
+.hook {
+  position: fixed;
   inset: 0;
-  opacity: 0;
-  filter: blur(6px);
-  scale: 0.96;
-  transition:
-    opacity 220ms var(--fade),
-    filter 220ms var(--fade),
-    scale var(--spring-time) var(--spring);
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
   pointer-events: none;
+  --tx: 0;
+  --ty: -1;
+}
+
+.hook-vis {
+  fill: none;
+  stroke: var(--dock-fill);
+  stroke-width: 4;
+  stroke-linecap: round;
+  transition:
+    stroke-width 200ms var(--ease-out),
+    translate 200ms var(--ease-out);
+}
+
+.hook-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 32;
+  stroke-linecap: round;
+  pointer-events: stroke;
+  cursor: grab;
+}
+
+.hook-hit:active {
+  cursor: grabbing;
+}
+
+.hook:has(.hook-hit:hover) .hook-vis {
+  stroke-width: 5.5;
+  translate: calc(var(--tx) * 2px) calc(var(--ty) * 2px);
+}
+
+.hook.on .hook-vis {
+  stroke-width: 6;
+  translate: calc(var(--tx) * 3px) calc(var(--ty) * 3px);
+}
+
+/* ---------- floating card content ---------- */
+
+.panel {
+  position: absolute;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 14px 16px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+}
+
+.p-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.p-head b {
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.p-head span {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.panel[data-state="listening"] .p-head span,
+.panel[data-state="working"] .p-head span,
+.panel[data-state="speaking"] .p-head span {
+  color: var(--blue);
+}
+
+.panel[data-state="confirm"] .p-head span,
+.panel[data-state="notification"] .p-head span {
+  color: var(--orange);
+}
+
+.panel[data-state="done"] .p-head span {
+  color: var(--green);
+}
+
+.panel[data-state="stopped"] .p-head span,
+.panel[data-state="recording"] .p-head span {
+  color: var(--red);
 }
 
 .wave {
+  display: none;
   width: 100%;
-  height: 100%;
+  height: 30px;
 }
 
-.line-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.panel[data-state="listening"] .wave {
+  display: block;
 }
 
-.line {
-  flex: 1;
-  min-width: 0;
-  font-size: 15px;
-  line-height: 20px;
-  font-weight: 560;
-  letter-spacing: -0.012em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.progress {
-  flex: none;
-  display: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 540;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.006em;
-  color: var(--label-2);
-  background: rgb(255 255 255 / 0.08);
-  white-space: nowrap;
-}
-
-.progress.on {
-  display: inline-block;
-}
-
-.pill[data-state="listening"] .wave,
-.pill[data-state="working"] .line-row,
-.pill[data-state="speaking"] .line-row,
-.pill[data-state="done"] .line-row,
-.pill[data-state="stopped"] .line-row,
-.pill[data-state="recording"] .line-row,
-.pill[data-state="watching"] .line-row,
-.pill[data-state="notification"] .line-row,
-.pill[data-state="confirm"] .ask {
-  opacity: 1;
-  filter: blur(0);
-  scale: 1;
-  transition-delay: 90ms;
-}
-
-.ask {
-  display: grid;
-  align-content: space-between;
-  padding: 2px 0 0;
-}
-
-.question {
-  font-size: 15px;
-  line-height: 20px;
-  font-weight: 620;
-  letter-spacing: -0.015em;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-wrap: balance;
-}
-
-.answers {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.chip {
-  display: grid;
-  place-items: center;
-  height: 36px;
-  border-radius: 18px;
+.p-line {
   font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--label);
-  background: var(--fill);
-}
-
-.chip-yes {
-  background: var(--blue);
-}
-
-/* ---------- captions: Live Captions style ---------- */
-
-.caption {
-  max-width: 560px;
-  padding: 9px 16px 10px;
-  border-radius: 16px;
-  font-size: 15px;
-  line-height: 21px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  text-align: center;
-  text-wrap: pretty;
-  color: var(--label);
-  background: rgb(28 28 30 / 0.9);
-  box-shadow:
-    inset 0 0 0 0.5px rgb(255 255 255 / 0.1),
-    0 10px 28px -8px rgb(0 0 0 / 0.45);
-  opacity: 0;
-  translate: 0 -8px;
-  scale: 0.97;
-  pointer-events: none;
-  transition:
-    opacity 260ms var(--fade),
-    translate var(--spring-time) var(--spring),
-    scale var(--spring-time) var(--spring);
-}
-
-.caption.streaming {
-  width: min(520px, calc(100vw - 48px));
-  min-height: 40px;
+  line-height: 20px;
+  color: var(--label-2);
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  overflow-wrap: break-word;
-  contain: layout style;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
-.caption:empty {
+.p-line:empty,
+.p-sub:empty {
   display: none;
 }
 
-.caption.on {
-  opacity: 1;
-  translate: 0 0;
-  scale: 1;
+.panel[data-state="confirm"] .p-line {
+  color: var(--label);
+  font-weight: 560;
+}
+
+.p-sub {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.p-ask {
+  display: none;
+}
+
+.panel[data-state="confirm"] .p-ask {
+  display: block;
+}
+
+.p-hint {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.p-hint b {
+  font-weight: 600;
+  color: var(--label-2);
 }
 
 /* ---------- edge glow: a soft sky-blue light at the screen's rim ---------- */
 
 .glow {
-  /* light blue, but saturated enough to read against white apps too */
   --sky-1: #9fd6ff;
   --sky-2: #4fb0ff;
   --sky-3: #7cc5ff;
@@ -505,18 +485,14 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   position: absolute;
   inset: 0;
   padding: 3px;
-  /* near-identical blues drifting slowly read as light, not as a rainbow */
   background: conic-gradient(from var(--angle), var(--sky-1), var(--sky-2), var(--sky-3), var(--sky-4), var(--sky-1));
   opacity: 0.9;
-  /* keep only a thin frame around the screen */
   mask:
     linear-gradient(#000 0 0) content-box exclude,
     linear-gradient(#000 0 0);
   animation: spin 16s linear infinite paused;
 }
 
-/* the soft wash: an inset shadow fades to nothing, where a blurred masked
-   layer would end in a hard inner edge */
 .glow-soft {
   padding: 0;
   mask: none;
@@ -530,6 +506,12 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
 
 .glow.on .glow-band {
   animation-play-state: running;
+}
+
+@keyframes spin {
+  to {
+    --angle: 360deg;
+  }
 }
 
 /* ---------- ghost cursor ---------- */
@@ -591,8 +573,6 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   position: fixed;
   border-radius: 12px;
   background: var(--wash);
-  /* a colored stroke, a dark hairline so it reads over white and yellow apps,
-     and a real drop shadow so it sits above the window */
   box-shadow:
     inset 0 0 0 2.5px var(--c),
     0 0 0 1px rgb(0 0 0 / 0.3),
@@ -609,7 +589,6 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   border-radius: 50%;
 }
 
-/* the call for attention: two soft rings leave the mark and fade, then it rests */
 .spot::after {
   content: "";
   position: absolute;
@@ -684,7 +663,6 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   --from-y: 6px;
 }
 
-/* the entrance animation holds opacity at 1, so leaving needs its own animation */
 .spot.out,
 .spot-note.out {
   animation: spot-out 220ms var(--fade) forwards;
@@ -736,34 +714,21 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   }
 }
 
-.ruler {
-  position: fixed;
-  left: -9999px;
-  top: 0;
-  white-space: nowrap;
-  font-size: 15px;
-  font-weight: 560;
-  letter-spacing: -0.012em;
-  visibility: hidden;
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root {
     --spring-time: 1ms;
   }
-  .orb,
   .glow-band,
-  .glyph .rec-ring,
-  .glyph .watch-ring {
+  .seat::before,
+  .seat::after,
+  .strip[data-asks="1"]::after {
     animation: none;
   }
   .spot::after {
     animation: none;
   }
   .ghost.on .ghost-fill,
-  .ghost.on .ghost-ring,
-  .pill[data-state="done"] .glyph .mark {
+  .ghost.on .ghost-ring {
     animation: none;
-    stroke-dashoffset: 0;
   }
 }

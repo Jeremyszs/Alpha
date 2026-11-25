@@ -1,58 +1,36 @@
-/* Deskai Settings, modelled on macOS System Settings: a sidebar of tinted
-   squircle icons, grouped inset lists, native-feeling controls. Follows the
-   system light/dark appearance. */
+/* Deskai Settings: pitch black, hairline borders, one blue accent. Flat lists in a
+   quiet sidebar, plain monochrome icons. Always dark, like the dock. */
 
 :root {
-  --window: #f5f5f7;
-  --sidebar: #ebebef;
-  --group: #ffffff;
-  --label: #1d1d1f;
-  --label-2: rgb(60 60 67 / 0.64);
-  --label-3: rgb(60 60 67 / 0.42);
-  --separator: rgb(60 60 67 / 0.14);
-  --fill: rgb(118 118 128 / 0.12);
-  --fill-strong: rgb(118 118 128 / 0.2);
-  --field: #ffffff;
-  --field-border: rgb(60 60 67 / 0.18);
-  --selected: rgb(0 122 255 / 0.12);
-  --accent: #007aff;
+  --window: #000000;
+  --sidebar: #000000;
+  --group: #0b0b0b;
+  --label: #ffffff;
+  --label-2: #979797;
+  --label-3: #6a6a6a;
+  --separator: rgb(255 255 255 / 0.08);
+  --fill: rgb(255 255 255 / 0.07);
+  --fill-strong: rgb(255 255 255 / 0.12);
+  --field: #000000;
+  --field-border: rgb(255 255 255 / 0.12);
+  --selected: #141414;
+  --accent: #007cf7;
   --accent-text: #ffffff;
-  --green: #34c759;
-  --orange: #ff9500;
-  --red: #ff3b30;
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  --green: #31cf76;
+  --orange: #ff9412;
+  --red: #fd2f3b;
+  --shadow: none;
 
-  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
-  --spring: cubic-bezier(0.2, 0.9, 0.3, 1.05);
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --spring: cubic-bezier(0.23, 1, 0.32, 1);
 
-  color-scheme: light dark;
-  font-family: "Inter Variable", system-ui, sans-serif;
+  color-scheme: dark;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-optical-sizing: auto;
   font-size: 14px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --window: #1e1e20;
-    --sidebar: #262628;
-    --group: #2c2c2e;
-    --label: #f5f5f7;
-    --label-2: rgb(235 235 245 / 0.62);
-    --label-3: rgb(235 235 245 / 0.36);
-    --separator: rgb(84 84 88 / 0.55);
-    --fill: rgb(118 118 128 / 0.24);
-    --fill-strong: rgb(118 118 128 / 0.36);
-    --field: rgb(255 255 255 / 0.06);
-    --field-border: rgb(255 255 255 / 0.1);
-    --selected: rgb(10 132 255 / 0.28);
-    --accent: #0a84ff;
-    --green: #30d158;
-    --orange: #ff9f0a;
-    --red: #ff453a;
-    --shadow: 0 0 0 0.5px rgb(255 255 255 / 0.06);
-  }
 }
 
 * {
@@ -90,7 +68,7 @@ body {
   flex-direction: column;
   padding: 16px 10px 12px;
   background: var(--sidebar);
-  border-right: 0.5px solid var(--separator);
+  border-right: 1px solid var(--separator);
 }
 
 .nav {
@@ -101,6 +79,7 @@ body {
 }
 
 .nav button {
+  color: var(--label-2);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -111,8 +90,7 @@ body {
   border-radius: 8px;
   font: inherit;
   font-weight: 500;
-  letter-spacing: -0.006em;
-  color: var(--label);
+  color: var(--label-2);
   background: transparent;
   text-align: left;
   transition: background 120ms var(--ease);
@@ -120,6 +98,7 @@ body {
 
 .nav button:hover {
   background: var(--fill);
+  color: var(--label);
 }
 
 .nav button:active {
@@ -128,6 +107,7 @@ body {
 
 .nav button[aria-current="page"] {
   background: var(--selected);
+  color: var(--label);
 }
 
 .icon {
@@ -136,10 +116,12 @@ body {
   flex: none;
   width: 24px;
   height: 24px;
-  border-radius: 7px;
-  color: #fff;
-  background: var(--tint);
-  box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.25), 0 0.5px 1px rgb(0 0 0 / 0.2);
+  color: var(--label-2);
+}
+
+.nav button:hover .icon,
+.nav button[aria-current="page"] .icon {
+  color: var(--label);
 }
 
 .icon svg {
@@ -207,7 +189,10 @@ body {
 .page-head .icon {
   width: 40px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: 8px;
+  color: var(--label);
+  background: var(--group);
+  box-shadow: inset 0 0 0 1px var(--separator);
 }
 
 .page-head .icon svg {
@@ -220,7 +205,6 @@ body {
   font-size: 22px;
   line-height: 1.15;
   font-weight: 700;
-  letter-spacing: -0.022em;
 }
 
 .page-head p {
@@ -235,14 +219,13 @@ body {
   margin: 22px 12px 7px;
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: -0.005em;
   color: var(--label);
 }
 
 .group {
-  border-radius: 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
   background: var(--group);
-  box-shadow: var(--shadow);
   overflow: hidden;
 }
 
@@ -267,9 +250,9 @@ body {
   content: "";
   position: absolute;
   top: 0;
-  left: 14px;
+  left: 0;
   right: 0;
-  border-top: 0.5px solid var(--separator);
+  border-top: 1px solid var(--separator);
 }
 
 .row.stack {
@@ -287,7 +270,6 @@ body {
 .row-label span {
   display: block;
   font-weight: 500;
-  letter-spacing: -0.006em;
 }
 
 .row-label small {
@@ -312,13 +294,13 @@ body {
   height: 30px;
   width: 280px;
   padding: 0 10px;
-  border: 0.5px solid var(--field-border);
+  border: 1px solid var(--field-border);
   border-radius: 7px;
   font: inherit;
   font-size: 13.5px;
   color: var(--label);
   background: var(--field);
-  box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.05);
+  
   transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
 }
 
@@ -423,7 +405,7 @@ body {
 }
 
 .switch:checked {
-  background: var(--green);
+  background: var(--accent);
 }
 
 .switch:checked::after {
@@ -453,14 +435,14 @@ body {
   font: inherit;
   font-size: 13px;
   font-weight: 500;
-  color: var(--label);
+  color: var(--label-2);
   background: transparent;
-  transition: background 160ms var(--ease), box-shadow 160ms var(--ease);
+  transition: background 160ms var(--ease), color 160ms var(--ease);
 }
 
 .segmented button[aria-pressed="true"] {
-  background: var(--group);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  background: #333333;
+  color: var(--label);
 }
 
 /* slider */
@@ -685,10 +667,9 @@ body {
   align-items: center;
   gap: 10px;
   padding: 8px 8px 8px 16px;
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--group) 88%, transparent);
-  backdrop-filter: blur(24px) saturate(180%);
-  box-shadow: 0 0 0 0.5px var(--separator), 0 10px 30px -8px rgb(0 0 0 / 0.28);
+  border-radius: 12px;
+  background: #141414;
+  box-shadow: inset 0 0 0 1px var(--field-border), 0 10px 30px -8px rgb(0 0 0 / 0.6);
   opacity: 0;
   pointer-events: none;
   transition: opacity 200ms var(--ease), translate 380ms var(--spring);
@@ -765,7 +746,6 @@ body {
 .activity-cmd {
   display: block;
   font-weight: 600;
-  letter-spacing: -0.008em;
   color: var(--label);
   word-break: break-word;
 }
@@ -1352,4 +1332,11 @@ body {
   .wf-rec-dot {
     animation: none;
   }
+}
+
+/* font preview on the Appearance page */
+.font-sample {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--label);
 }

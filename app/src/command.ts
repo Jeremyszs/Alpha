@@ -1,4 +1,6 @@
-import "@fontsource-variable/inter/opsz.css";
+import { initUiPrefs } from "./ui-prefs";
+
+void initUiPrefs();
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const form = document.getElementById("form") as HTMLFormElement;

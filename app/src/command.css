@@ -1,19 +1,15 @@
 /* Spotlight-style quick command bar for Deskai (520x64). */
 
 :root {
-  --bar-bg: rgb(18 18 20 / 0.94);
-  --bar-rim: rgb(255 255 255 / 0.16);
+  --bar-bg: #000;
+  --bar-rim: rgb(255 255 255 / 0.12);
   --label: #ffffff;
-  --label-2: rgb(255 255 255 / 0.52);
-  --kbd-bg: rgb(255 255 255 / 0.12);
-  --ai-1: #bc82f3;
-  --ai-2: #f5b9ea;
-  --ai-3: #8d9fff;
-  --ai-4: #ff6778;
-  --ai-5: #ffba71;
-  --ai-6: #c686ff;
+  --label-2: #979797;
+  --kbd-bg: rgb(255 255 255 / 0.08);
+  --accent: #007cf7;
 
-  font-family: "Inter Variable", system-ui, sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
 }
@@ -46,42 +42,24 @@ body {
   width: 100%;
   height: 100%;
   padding: 0 16px;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--bar-bg);
   box-shadow:
-    inset 0 0 0 0.5px var(--bar-rim),
-    0 4px 16px rgb(0 0 0 / 0.35);
-  backdrop-filter: blur(24px) saturate(180%);
+    inset 0 0 0 1px var(--bar-rim),
+    0 8px 24px -6px rgb(0 0 0 / 0.5);
 }
 
 .orb {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px;
   border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    var(--ai-1),
-    var(--ai-2),
-    var(--ai-3),
-    var(--ai-4),
-    var(--ai-5),
-    var(--ai-6),
-    var(--ai-1)
-  );
-  box-shadow: 0 0 12px rgb(141 159 255 / 0.35);
-  animation: orb-spin 8s linear infinite;
+  background: var(--accent);
 }
 
 .bar[data-connected="false"] .orb {
-  opacity: 0.4;
-  animation: none;
-}
-
-@keyframes orb-spin {
-  to {
-    rotate: 360deg;
-  }
+  background: var(--label-2);
 }
 
 .input {
@@ -95,8 +73,7 @@ body {
   font: inherit;
   font-size: 16px;
   font-weight: 450;
-  letter-spacing: -0.012em;
-  caret-color: #0a84ff;
+  caret-color: var(--accent);
 }
 
 .input::placeholder {
@@ -124,8 +101,3 @@ body {
   font-weight: 600;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .orb {
-    animation: none;
-  }
-}

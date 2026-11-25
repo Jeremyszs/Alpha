@@ -42,6 +42,20 @@ struct TrayItems {
 
 struct CommandOpenedAt(Mutex<Option<Instant>>);
 
+/// Where the dock's clickable parts are, per overlay window, in physical pixels
+/// relative to that window. Everything else in the overlay stays click-through.
+#[derive(Clone, Default, serde::Deserialize)]
+struct DockRegions {
+    /// Cursor here makes the window clickable.
+    hit: Vec<[i32; 4]>,
+    /// Cursor here only reports its position (for the edge strip and auto-hide).
+    near: Vec<[i32; 4]>,
+    /// Force the window clickable, used while the dock is being dragged.
+    capture: bool,
+}
+
+struct DockHit(Mutex<HashMap<String, DockRegions>>);
+
 #[cfg(not(windows))]
 #[derive(Clone, Copy, serde::Serialize)]
 struct MonitorBounds {
@@ -132,6 +146,86 @@ fn overlay_bounds(
     let map = bounds.0.lock().ok()?;
     let b = map.get(window.label())?;
     serde_json::to_value(b).ok()
+}
+
+/// Which monitor this overlay window sits on: 0 is the primary, then the others
+/// in the order Deskai lists them (left to right).
+#[tauri::command]
+fn overlay_index(window: tauri::WebviewWindow) -> usize {
+    window
+        .label()
+        .strip_prefix("overlay-")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+#[derive(serde::Serialize)]
+struct MonitorInfo {
+    index: usize,
+    primary: bool,
+    width: i32,
+    height: i32,
+}
+
+#[tauri::command]
+fn monitors_list() -> Vec<MonitorInfo> {
+    #[cfg(windows)]
+    {
+        win::list_monitors()
+            .into_iter()
+            .enumerate()
+            .map(|(index, m)| MonitorInfo { index, primary: m.primary, width: m.width, height: m.height })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn dock_regions(window: tauri::WebviewWindow, regions: DockRegions, state: tauri::State<DockHit>) {
+    if let Ok(mut map) = state.0.lock() {
+        if regions.hit.is_empty() && regions.near.is_empty() && !regions.capture {
+            map.remove(window.label());
+        } else {
+            map.insert(window.label().to_string(), regions);
+        }
+    }
+}
+
+fn dock_state_path() -> PathBuf {
+    data_dir().join("dock.json")
+}
+
+#[tauri::command]
+fn dock_state_load() -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(dock_state_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+#[tauri::command]
+fn dock_state_save(state: serde_json::Value) -> Result<(), String> {
+    let edge = state.get("edge").and_then(|v| v.as_str()).unwrap_or("");
+    let along = state.get("along").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    if !["left", "right", "top", "bottom"].contains(&edge) || !(0.0..=1.0).contains(&along) {
+        return Err("invalid dock state".into());
+    }
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let clean = serde_json::json!({ "edge": edge, "along": along });
+    std::fs::write(dock_state_path(), clean.to_string()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dock_reset(app: AppHandle) {
+    let _ = std::fs::remove_file(dock_state_path());
+    let _ = app.emit("dock-reset", ());
+}
+
+#[tauri::command]
+async fn show_settings(app: AppHandle) {
+    open_settings(&app);
 }
 
 /// The agent's WebSocket URL: ours if we started it, otherwise whatever a
@@ -374,6 +468,13 @@ fn settings_save(
         out.push(format!("{}={}", k, quote(&v)));
     }
     std::fs::write(env_path(), out.join("\n") + "\n").map_err(|e| e.to_string())?;
+    let ui: HashMap<&String, &String> = values
+        .iter()
+        .filter(|(k, _)| k.starts_with("DESKAI_UI_") || k.starts_with("DESKAI_DOCK_"))
+        .collect();
+    if !ui.is_empty() {
+        let _ = app.emit("ui-settings-changed", ui);
+    }
     Ok(live_status)
 }
 
@@ -494,6 +595,7 @@ fn open_settings(app: &AppHandle) {
     }
     let built = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .title("Deskai Settings")
+        .background_color(tauri::window::Color(0, 0, 0, 255))
         .inner_size(880.0, 640.0)
         .min_inner_size(740.0, 520.0)
         .center()
@@ -571,7 +673,6 @@ fn sync_monitor_overlays(app: &AppHandle) {
                 .map(|h| win::needs_refit(h.0 as isize, mon))
                 .unwrap_or(true);
             if changed || drifted {
-                let _ = existing.set_ignore_cursor_events(true);
                 win::fit_overlay_window(&existing, mon);
             }
             continue;
@@ -597,7 +698,6 @@ fn sync_monitor_overlays(app: &AppHandle) {
         .build();
         match built {
             Ok(win_view) => {
-                let _ = win_view.set_ignore_cursor_events(true);
                 attach_overlay_dpi_guard(app, &win_view);
                 win::fit_overlay_window(&win_view, mon);
             }
@@ -620,6 +720,76 @@ fn sync_monitor_overlays(app: &AppHandle) {
     }
 }
 
+/// Overlay windows are click-through. While the cursor is over a part of the dock,
+/// switch that one window to clickable, and back again when it leaves. The same
+/// loop reports how close the cursor is, so the dock can peek out of its edge.
+#[cfg(windows)]
+fn start_dock_poll(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut ignoring: HashMap<String, bool> = HashMap::new();
+        let mut seen: HashMap<String, (i32, i32)> = HashMap::new();
+        let mut ticks: u32 = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            ticks = ticks.wrapping_add(1);
+            if ticks % 120 == 0 {
+                ignoring.clear(); // display changes reset click-through; re-assert now and then
+            }
+            if ticks % 60 == 0 {
+                for (label, w) in app.webview_windows() {
+                    if label.starts_with("overlay") {
+                        if let Ok(h) = w.hwnd() {
+                            win::raise_topmost(h.0 as isize);
+                        }
+                    }
+                }
+            }
+            let Some((cx, cy)) = win::cursor_pos() else { continue };
+            let regions = match app.state::<DockHit>().0.lock() {
+                Ok(m) => m.clone(),
+                Err(_) => continue,
+            };
+            let bounds = match app.state::<OverlayBounds>().0.lock() {
+                Ok(m) => m.clone(),
+                Err(_) => continue,
+            };
+            for label in ignoring.keys().cloned().collect::<Vec<_>>() {
+                if !regions.contains_key(&label) {
+                    if let Some(w) = app.get_webview_window(&label) {
+                        if let Ok(h) = w.hwnd() {
+                            win::set_click_through(h.0 as isize, true);
+                        }
+                    }
+                    ignoring.remove(&label);
+                    seen.remove(&label);
+                }
+            }
+            for (label, r) in regions {
+                let Some(b) = bounds.get(&label) else { continue };
+                let (lx, ly) = (cx - b.left, cy - b.top);
+                let inside = |rects: &[[i32; 4]]| {
+                    rects.iter().any(|q| lx >= q[0] && lx < q[2] && ly >= q[1] && ly < q[3])
+                };
+                let hit = r.capture || inside(&r.hit);
+                let want_ignore = !hit;
+                if ignoring.get(&label) != Some(&want_ignore) {
+                    if let Some(w) = app.get_webview_window(&label) {
+                        if let Ok(h) = w.hwnd() {
+                            win::set_click_through(h.0 as isize, want_ignore);
+                        }
+                    }
+                    ignoring.insert(label.clone(), want_ignore);
+                }
+                let pos = if hit || inside(&r.near) { (lx, ly) } else { (-1, -1) };
+                if seen.get(&label) != Some(&pos) {
+                    seen.insert(label.clone(), pos);
+                    let _ = app.emit_to(label.as_str(), "dock-cursor", serde_json::json!({ "x": pos.0, "y": pos.1 }));
+                }
+            }
+        }
+    });
+}
+
 fn needs_setup() -> bool {
     let text = std::fs::read_to_string(env_path()).unwrap_or_default();
     parse_env(&text).get("DESKAI_API_KEY").map(|k| k.is_empty()).unwrap_or(true)
@@ -633,7 +803,8 @@ pub fn run() {
             command: Mutex::new(None),
             stop: Mutex::new(None),
         })
-        .manage(CommandOpenedAt(Mutex::new(None)));
+        .manage(CommandOpenedAt(Mutex::new(None)))
+        .manage(DockHit(Mutex::new(HashMap::new())));
 
     #[cfg(windows)]
     {
@@ -649,10 +820,18 @@ pub fn run() {
             settings_save,
             hotkeys_status,
             open_folder,
-            hide_command
+            hide_command,
+            overlay_index,
+            monitors_list,
+            dock_regions,
+            dock_state_load,
+            dock_state_save,
+            dock_reset,
+            show_settings
         ])
         .setup(|app| {
             let overlay = app.get_webview_window("overlay").expect("overlay window");
+            #[cfg(not(windows))]
             overlay.set_ignore_cursor_events(true)?;
 
             let env_vals = load_effective_env();
@@ -696,6 +875,7 @@ pub fn run() {
 
                 // Create/fit DPI-exact click-through overlays for all monitors.
                 sync_monitor_overlays(app.handle());
+                start_dock_poll(app.handle().clone());
             }
 
             let type_cmd = MenuItem::with_id(app, "command", init_cmd_label, true, None::<&str>)?;
