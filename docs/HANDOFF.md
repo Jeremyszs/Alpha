@@ -417,3 +417,44 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 10 (Timers, Reminders & Scheduled Workflows)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-25 — Phase 10: Timers, Reminders & Scheduled Workflows
+
+### Status
+- `Done` (Atomic JSON schedule persistence, natural duration/clock/5-field cron engine, `set_timer` / `schedule_task` / `list_schedules` / `cancel_schedule` tools with routing keywords, background asyncio scheduler loop with spoken + non-focus-stealing Dynamic Island notifications and queued workflow execution, Settings → Schedules pane over `bus.py`, and unit tests all implemented and verified.)
+
+### Done
+- **Scheduler Core & Atomic Persistence (`agent/src/deskai/config.py`, `agent/src/deskai/scheduler.py`):**
+  - Added `SCHEDULES_FILE = DATA_DIR / "schedules.json"` in `config.py` and created `scheduler.py` with thread-safe atomic `.tmp` + `os.replace` persistence capped at `MAX_SCHEDULES = 100`.
+  - Built stdlib-only one-shot parser (`parse_one_shot`, `parse_duration_seconds`) supporting relative durations (`in 20 minutes`, `1h 30m`, `half an hour`), clock times (`at 5pm`, `tomorrow at 9am`, automatic next-day rollover when bare time has passed), and ISO-8601 timestamps.
+  - Built stdlib-only 5-field POSIX cron & natural recurrence engine (`parse_cron`, `next_cron_run`, `parse_recurrence`, `describe_cron`) supporting `every weekday at 9am`, `daily at 17:30`, `every 15 minutes`, `every monday and wednesday at 14:30`, and arbitrary 5-field cron expressions (`0 9 * * 1-5`, `*/15 * * * *`).
+  - Added `list_schedules`, `add_timer`, `add_schedule`, `toggle_schedule` (recomputing stale `next_run_at` on re-enable), `cancel_schedule` (by id, exact label, or unique substring), and `pop_due_schedules` (removing fired one-shots and advancing recurring jobs strictly past `now`).
+- **Agent Tools, Routing & Prompt Guidance (`agent/src/deskai/tools/scheduler.py`, `agent/src/deskai/tools/__init__.py`, `agent/src/deskai/tools/base.py`, `agent/src/deskai/prompt.py`):**
+  - Registered `set_timer`, `schedule_task`, `list_schedules` (returning `Result(..., untrusted=True)`), and `cancel_schedule` in the `learning` tool group, broadcasting live `"schedules"` updates over `bus.py`.
+  - Added `_SCHEDULE_RE` routing keywords in `tools/base.py` (`timer`, `remind`, `reminder`, `alarm`, `schedule`, `cron`, `weekday`, `daily`, `weekly`, `hourly`, `countdown`, etc.) and concise `Timers, reminders & schedules` guidance in `prompt.py`.
+- **Background Scheduler Loop & Dynamic Island Notifications (`agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/main.ts`, `app/src/styles.css`):**
+  - Added `bus.notification(title, body, kind)` emitting `{"type": "notification", ...}` and wired `get_schedules`, `toggle_schedule`, and `delete_schedule` in `Agent.on_ui`.
+  - Added lightweight 1-second background `_scheduler_loop` in `Agent.run()`:
+    - Due reminders/timers speak via `tts.say` and emit a non-focus-stealing Dynamic Island `notification` (warm amber clock glyph + caption, auto-settling after 6s when idle) without interrupting active commands.
+    - Due workflows/commands enqueue into `_scheduled_queue`, wait cleanly if another command/listening/confirmation is active, and execute through `start_command(..., silent_ack=True)` so all confirmation/safety gates, history, and `Esc Esc` panic apply automatically (`panic()` also clears queued scheduled runs).
+- **Settings → Schedules Pane (`app/src/settings.ts`, `app/src/settings.css`):**
+  - Added macOS System Settings-style **Schedules** sidebar pane (`#ff3b30` alarm squircle icon) showing kind/recurrence badges, schedule descriptions, cron expressions, next-run timestamps, live enable/pause toggle switches, Refresh, and Delete confirmation over `bus.py`.
+- **Unit Tests (`agent/tests/test_scheduler.py`):**
+  - Added 5 test methods across 3 test classes covering one-shot duration/clock parsing, weekday rollover & 5-field cron calculation, atomic persistence/toggle/pop/cancel, tool registration/routing/`untrusted=True` reads, reminder vs. queued workflow firing while busy, and Settings `Agent.on_ui` CRUD.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (94 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 96 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 148ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live voice end-to-end smoke test of `"remind me in 1 minute..."` and scheduled workflow firing against a live LLM endpoint (covered deterministically by unit tests).
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 11 (Live Window / Screen Watcher)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.

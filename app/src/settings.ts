@@ -24,6 +24,7 @@ const ICONS = {
   privacy: '<path d="M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
   workflows: '<rect x="3.5" y="4" width="6.5" height="5" rx="1.5"/><rect x="14" y="4" width="6.5" height="5" rx="1.5"/><rect x="8.75" y="15" width="6.5" height="5" rx="1.5"/><path d="M10 6.5h4M12 6.5V15"/>',
   memory: '<path d="M6.5 4.5h11a1.5 1.5 0 0 1 1.5 1.5v13.5l-7-4-7 4V6a1.5 1.5 0 0 1 1.5-1.5z"/>',
+  schedules: '<circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.8 1.6M5.2 4.8 3.5 6.5M18.8 4.8l1.7 1.7"/>',
   activity: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
 };
@@ -132,6 +133,12 @@ const PAGES: Page[] = [
     ],
   },
   {
+    id: "schedules", title: "Schedules", blurb: "Active timers, spoken reminders, and recurring scheduled workflows.", tint: "#ff3b30", icon: ICONS.schedules,
+    groups: [
+      { title: "Timers & scheduled jobs", note: "Say “remind me in 20 minutes…” or “every weekday at 9am run my morning setup workflow”. Stored locally in ~/.deskai/schedules.json.", fields: [{ kind: "custom", id: "schedules-controls" }, { kind: "custom", id: "schedules-list" }] },
+    ],
+  },
+  {
     id: "activity", title: "Activity", blurb: "Recent commands, steps taken, and one-click undo.", tint: "#5856d6", icon: ICONS.activity,
     groups: [
       { title: "Recent commands", note: "The last 50 completed commands are saved locally. One-click Undo is available for reversible actions from this session.", fields: [{ kind: "custom", id: "activity" }] },
@@ -182,6 +189,20 @@ type WorkflowEditorState = {
 type WorkflowChatMsg = { role: "user" | "assistant"; text: string; tools?: string[]; ok?: boolean };
 type MemoryItem = { id: string; key: string; value: string; category: string; updated_at: string };
 type MemoryEditorState = { mode: "create" | "edit"; id: string | null; key: string; value: string; category: string };
+type ScheduleItem = {
+  id: string;
+  kind: "reminder" | "workflow" | "command";
+  label: string;
+  message: string;
+  workflow: string;
+  command: string;
+  schedule_type: "once" | "recurring";
+  cron: string;
+  schedule_text: string;
+  next_run_at: string;
+  last_run_at: string;
+  enabled: boolean;
+};
 type HotkeySlotStatus = { configured: string; active: boolean; error: string | null };
 type HotkeyStatus = { command: HotkeySlotStatus; panic: HotkeySlotStatus };
 
@@ -213,6 +234,8 @@ let memoryItems: MemoryItem[] | null = null;
 let memNotice: { ok: boolean; message: string } | null = null;
 let memEditor: MemoryEditorState | null = null;
 let memFilter = "";
+let scheduleItems: ScheduleItem[] | null = null;
+let schedNotice: { ok: boolean; message: string } | null = null;
 let hotkeyStatus: HotkeyStatus | null = null;
 let hotkeyNotice: { ok: boolean; message: string } | null = null;
 let hotkeyRecordingKey: string | null = null;
@@ -539,6 +562,28 @@ function customHtml(id: string): string {
     </div>`;
     return `${filterBar}<div id="mem-rows">${renderMemoryRows()}</div>`;
   }
+  if (id === "schedules-controls") {
+    const activeCount = (scheduleItems ?? []).filter((s) => s.enabled).length;
+    const totalCount = scheduleItems?.length ?? 0;
+    const subtitle = scheduleItems === null
+      ? (socket ? "Loading active timers and schedules…" : "Start the assistant to manage timers and schedules.")
+      : totalCount === 0
+        ? "No timers or recurring schedules set."
+        : `${activeCount} active · ${totalCount} total`;
+    const notice = schedNotice
+      ? `<div class="row"><div class="activity-notice" style="flex:1"><span class="badge ${schedNotice.ok ? "ok" : "bad"}">${schedNotice.ok ? CHECK : CROSS}</span><span>${esc(schedNotice.message)}</span></div></div>`
+      : "";
+    const toolbar = `<div class="row">
+      ${labelHtml("Active schedules", subtitle)}
+      <div class="row-control">
+        <button class="btn btn-small" type="button" data-action="refresh-schedules" ${socket ? "" : "disabled"}>Refresh</button>
+      </div>
+    </div>`;
+    return `${toolbar}${notice}`;
+  }
+  if (id === "schedules-list") {
+    return renderScheduleRows();
+  }
   if (id === "folderlinks") {
     return [["data", "Logs and data", "Log file, Chrome profile, trash"], ["skills", "Skills and app guides", "What the assistant has learned"], ["env", "Settings file", "The .env this window edits"]]
       .map(([k, name, hint]) => `<div class="row">${labelHtml(name, hint)}<div class="row-control"><button class="btn btn-small" type="button" data-open="${k}">Show in Explorer</button></div></div>`).join("");
@@ -667,6 +712,39 @@ function renderMemoryRows(): string {
   </div>`).join("");
 }
 
+function renderScheduleRows(): string {
+  if (scheduleItems === null) {
+    return `<div class="row"><small class="empty">${socket ? "Loading schedules…" : "Start the assistant to view active timers and recurring jobs."}</small></div>`;
+  }
+  if (scheduleItems.length === 0) {
+    return `<div class="row"><small class="empty">No active timers or recurring jobs. Ask Deskai to set a timer or schedule a workflow.</small></div>`;
+  }
+  return scheduleItems.map((s) => {
+    const target = s.kind === "workflow"
+      ? (s.workflow ? `Workflow: ${s.workflow}` : "")
+      : s.kind === "command"
+        ? (s.command && s.command !== s.label ? s.command : "")
+        : (s.message && s.message !== s.label ? s.message : "");
+    const nextLabel = s.next_run_at ? `Next: ${formatTime(s.next_run_at)}` : "";
+    const metaParts = [s.schedule_text, nextLabel, s.cron ? `cron ${s.cron}` : ""].filter(Boolean);
+    return `<div class="row sched-item${s.enabled ? "" : " sched-paused"}">
+      <div class="mem-main">
+        <div class="mem-head">
+          <span class="sched-kind" data-kind="${esc(s.kind)}">${esc(s.kind)}</span>
+          <span class="sched-type">${s.schedule_type === "recurring" ? "Recurring" : "One-shot"}</span>
+          <span class="mem-key">${esc(s.label)}</span>
+        </div>
+        ${target ? `<p class="mem-value">${esc(target)}</p>` : ""}
+        <small class="sched-meta">${esc(metaParts.join(" · "))}</small>
+      </div>
+      <div class="row-control">
+        <input class="switch" type="checkbox" role="switch" data-sched-toggle="${esc(s.id)}" ${s.enabled ? "checked" : ""} ${socket ? "" : "disabled"} aria-label="Toggle ${esc(s.label)}">
+        <button class="btn btn-small btn-danger-ghost" type="button" data-sched-delete="${esc(s.id)}" ${socket ? "" : "disabled"}>Delete</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
 function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -705,6 +783,7 @@ nav.addEventListener("click", (e) => {
   if (current === "listening" && mics === null) requestMics();
   if (current === "workflows") requestWorkflows();
   if (current === "memory") requestMemory();
+  if (current === "schedules") requestSchedules();
   if (current === "activity") requestHistory();
 });
 
@@ -745,6 +824,12 @@ content.addEventListener("input", (e) => {
       wfEditor.steps[Number(el.dataset.wfStepHint)].fallback_hint = el.value;
       return;
     }
+  }
+  if (el instanceof HTMLInputElement && el.dataset.schedToggle) {
+    const id = el.dataset.schedToggle;
+    schedNotice = null;
+    send({ type: "toggle_schedule", id, enabled: el.checked });
+    return;
   }
   const key = el.dataset.key;
   if (!key) return;
@@ -850,6 +935,15 @@ content.addEventListener("click", (e) => {
     }
     return;
   }
+  const schedDelete = t.closest<HTMLButtonElement>("[data-sched-delete]");
+  if (schedDelete) {
+    const id = schedDelete.dataset.schedDelete!;
+    const item = scheduleItems?.find((s) => s.id === id);
+    if (confirm(`Delete schedule “${item?.label ?? id}”?`)) {
+      send({ type: "delete_schedule", id });
+    }
+    return;
+  }
   const open = t.closest<HTMLButtonElement>("[data-open]");
   if (open && inTauri) return void call("open_folder", { which: open.dataset.open });
   const hkRec = t.closest<HTMLButtonElement>("[data-hotkey-record]");
@@ -879,6 +973,8 @@ content.addEventListener("click", (e) => {
     requestWorkflows();
   } else if (action === "refresh-memory") {
     requestMemory();
+  } else if (action === "refresh-schedules") {
+    requestSchedules();
   } else if (action === "mem-new") {
     memEditor = { mode: "create", id: null, key: "", value: "", category: "general" };
     memNotice = null;
@@ -1138,6 +1234,11 @@ function requestMemory() {
   send({ type: "get_memory" });
 }
 
+function requestSchedules() {
+  if (!socket) return;
+  send({ type: "get_schedules" });
+}
+
 function saveMemoryEditor() {
   if (!memEditor) return;
   const key = memEditor.key.trim();
@@ -1194,6 +1295,7 @@ async function connect() {
     if (current === "listening") requestMics();
     else if (current === "workflows") requestWorkflows();
     else if (current === "memory") requestMemory();
+    else if (current === "schedules") requestSchedules();
     else if (current === "activity") requestHistory();
     else render();
   };
@@ -1264,6 +1366,12 @@ async function connect() {
     } else if (msg.type === "memory_result") {
       memNotice = { ok: !!msg.ok, message: String(msg.message || "") };
       if (current === "memory") render();
+    } else if (msg.type === "schedules") {
+      scheduleItems = Array.isArray(msg.items) ? msg.items : [];
+      if (current === "schedules") render();
+    } else if (msg.type === "schedule_result") {
+      schedNotice = { ok: !!msg.ok, message: String(msg.message || "") };
+      if (current === "schedules") render();
     } else if (msg.type === "workflow_chat_reply") {
       wfChatBusy = false;
       wfChatMessages.push({
@@ -1329,6 +1437,36 @@ async function load() {
     memoryItems = [
       { id: "m1", key: "work folder", value: "C:\\Users\\you\\Projects\\acme", category: "alias", updated_at: new Date().toISOString() },
       { id: "m2", key: "preferred browser", value: "Google Chrome", category: "preference", updated_at: new Date().toISOString() },
+    ];
+    scheduleItems = [
+      {
+        id: "s1",
+        kind: "reminder",
+        label: "Check the oven",
+        message: "Check the oven",
+        workflow: "",
+        command: "",
+        schedule_type: "once",
+        cron: "",
+        schedule_text: "In 20m",
+        next_run_at: new Date(Date.now() + 20 * 60_000).toISOString(),
+        last_run_at: "",
+        enabled: true,
+      },
+      {
+        id: "s2",
+        kind: "workflow",
+        label: "Morning Setup",
+        message: "",
+        workflow: "Morning Setup",
+        command: "",
+        schedule_type: "recurring",
+        cron: "0 9 * * 1-5",
+        schedule_text: "Every weekday at 09:00",
+        next_run_at: new Date(Date.now() + 18 * 3600_000).toISOString(),
+        last_run_at: "",
+        enabled: true,
+      },
     ];
     setStatus(true);
     const page = new URLSearchParams(location.search).get("page");

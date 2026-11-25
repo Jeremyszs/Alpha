@@ -1295,6 +1295,59 @@ body {
   font-size: 12.5px;
 }
 
+/* schedules pane */
+.sched-item {
+  align-items: flex-start;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.sched-paused {
+  opacity: 0.58;
+}
+
+.sched-kind {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  background: var(--fill);
+  color: var(--label-2);
+}
+
+.sched-kind[data-kind="reminder"] {
+  color: var(--orange);
+  background: color-mix(in oklab, var(--orange) 16%, transparent);
+}
+
+.sched-kind[data-kind="workflow"] {
+  color: #30b0c7;
+  background: color-mix(in oklab, #30b0c7 18%, transparent);
+}
+
+.sched-kind[data-kind="command"] {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
+.sched-type {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--label-2);
+}
+
+.sched-meta {
+  font-size: 12px;
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wf-rec-dot {
     animation: none;

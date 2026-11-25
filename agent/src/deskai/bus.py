@@ -25,6 +25,11 @@ Agent -> UI messages (JSON):
   {"type": "memory", "items": [dict]}        saved personal memories for Settings -> Memory
   {"type": "memory_result", "ok": bool, "action": str, "message": str}
                                              result of a Settings memory save/delete action
+  {"type": "notification", "title": str, "body": str, "kind": str}
+                                             non-focus-stealing Dynamic Island notification (reminders, schedules)
+  {"type": "schedules", "items": [dict]}     active timers and recurring schedules for Settings -> Schedules
+  {"type": "schedule_result", "ok": bool, "action": str, "message": str}
+                                             result of a Settings schedule toggle/delete action
 
 UI -> agent messages:
   {"type": "panic"}                          stop everything
@@ -45,6 +50,10 @@ UI -> agent messages:
   {"type": "save_memory", "id": str?, "key": str, "value": str, "category": str?}
                                              create or update a personal memory entry from Settings
   {"type": "delete_memory", "id": str}       delete a personal memory entry from Settings
+  {"type": "get_schedules"}                  request active timers and recurring schedules
+  {"type": "toggle_schedule", "id": str, "enabled": bool?}
+                                             enable/disable a schedule from Settings
+  {"type": "delete_schedule", "id": str}     cancel/delete a schedule from Settings
 
 Only clients that know the token can connect, and browser origins are refused,
 so a web page cannot drive the agent through localhost.
@@ -121,6 +130,9 @@ class Bus:
 
     def recording(self, active: bool, *, events: int = 0, status: str = "") -> None:
         self.emit("recording", active=bool(active), events=int(events), status=status)
+
+    def notification(self, title: str, body: str = "", *, kind: str = "reminder") -> None:
+        self.emit("notification", title=title, body=body, kind=kind)
 
     # -- server -----------------------------------------------------------
     def _check(self, conn: ServerConnection, request: Request) -> Response | None:

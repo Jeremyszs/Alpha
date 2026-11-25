@@ -7,6 +7,7 @@ audio and wake-word threads hand work over with call_soon_threadsafe.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import difflib
 import logging
 import re
@@ -16,6 +17,7 @@ from typing import Any
 
 from . import brain, prompt
 from . import memory as mem_mod
+from . import scheduler as sched_mod
 from . import workflows as wf_mod
 from .audio import mics
 from .audio.bargein import BargeIn
@@ -60,7 +62,11 @@ LABELS = {
     "run_workflow": "Running workflow {name}",
     "remember_fact": "Remembering {key}", "forget_fact": "Forgetting {key}",
     "list_memories": "Checking personal memory",
+    "set_timer": "Setting timer for {label}", "schedule_task": "Scheduling {label}",
+    "list_schedules": "Checking schedules", "cancel_schedule": "Cancelling {identifier}",
 }
+
+SCHEDULER_POLL_SECONDS = 1.0
 
 WORKFLOW_CHAT_TOOLS = frozenset({
     "list_workflows",
@@ -238,6 +244,9 @@ class Agent:
         self.listening = False
         self.hands_free = False  # listening because the user talked over an answer
         self._background: set[asyncio.Task] = set()
+        self._scheduled_queue: deque[dict[str, Any]] = deque()
+        self._scheduled_runner: asyncio.Task | None = None
+        self._scheduler_task: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.barge = BargeIn(self.tts, threshold=self.recorder.speaking_threshold,
                              allowed=self._barge_allowed,
@@ -258,6 +267,10 @@ class Agent:
         self._bridge_task.add_done_callback(
             lambda t: t.cancelled() or not t.exception()
             or log.error("chrome bridge stopped: %s", t.exception()))
+        self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+        self._scheduler_task.add_done_callback(
+            lambda t: t.cancelled() or not t.exception()
+            or log.error("scheduler loop stopped: %s", t.exception()))
         threading.Thread(target=warm_app_index, daemon=True).start()
         self.tts.prewarm([settings.ack_phrase, "Stopped.", "Yes?"])
         n = await mcpbridge.start()
@@ -381,6 +394,10 @@ class Agent:
             self.recorder.stop()
         if wf_mod.recorder.active:
             wf_mod.recorder.stop()
+        if hasattr(self, "_scheduled_queue") and self._scheduled_queue:
+            self._scheduled_queue.clear()
+        if getattr(self, "_scheduled_runner", None) and not self._scheduled_runner.done():
+            self._scheduled_runner.cancel()
         bus.emit("glow", on=False)
         bus.emit("ghost", x=-1, y=-1)
         bus.caption("", streaming=False, final=True)
@@ -535,6 +552,30 @@ class Agent:
                          message=f"Deleted “{removed['key']}”.")
             except Exception as exc:  # noqa: BLE001
                 bus.emit("memory_result", ok=False, action="delete", message=str(exc))
+        elif kind == "get_schedules":
+            items = await asyncio.to_thread(sched_mod.list_schedules)
+            bus.emit("schedules", items=items)
+        elif kind == "toggle_schedule":
+            ident = str(msg.get("id") or "").strip()
+            raw_enabled = msg.get("enabled")
+            enabled_arg = bool(raw_enabled) if isinstance(raw_enabled, bool) else None
+            try:
+                updated = await asyncio.to_thread(sched_mod.toggle_schedule, ident, enabled_arg)
+                bus.emit("schedules", items=await asyncio.to_thread(sched_mod.list_schedules))
+                state_word = "Enabled" if updated["enabled"] else "Paused"
+                bus.emit("schedule_result", ok=True, action="toggle",
+                         message=f"{state_word} “{updated['label']}”.")
+            except Exception as exc:  # noqa: BLE001
+                bus.emit("schedule_result", ok=False, action="toggle", message=str(exc))
+        elif kind == "delete_schedule":
+            ident = str(msg.get("id") or msg.get("label") or "").strip()
+            try:
+                removed = await asyncio.to_thread(sched_mod.cancel_schedule, ident)
+                bus.emit("schedules", items=await asyncio.to_thread(sched_mod.list_schedules))
+                bus.emit("schedule_result", ok=True, action="delete",
+                         message=f"Deleted “{removed['label']}”.")
+            except Exception as exc:  # noqa: BLE001
+                bus.emit("schedule_result", ok=False, action="delete", message=str(exc))
 
     def _workflow_chat_schemas(self) -> list[dict[str, Any]]:
         tools = [REGISTRY[name] for name in sorted(WORKFLOW_CHAT_TOOLS) if name in REGISTRY]
@@ -614,6 +655,84 @@ class Agent:
         self.interrupt()
         self.tts.stop()
         self.task = asyncio.create_task(self._command(text, silent_ack=silent_ack))
+
+    # -- background scheduler -----------------------------------------------
+    async def _scheduler_loop(self) -> None:
+        while True:
+            try:
+                await self._check_schedules_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("scheduler check failed")
+            await asyncio.sleep(SCHEDULER_POLL_SECONDS)
+
+    async def _check_schedules_once(self, *, now=None) -> list[dict[str, Any]]:
+        due = await asyncio.to_thread(sched_mod.pop_due_schedules, now=now)
+        if not due:
+            return []
+        bus.emit("schedules", items=await asyncio.to_thread(sched_mod.list_schedules))
+        for item in due:
+            if item.get("kind") == "reminder":
+                await self._fire_reminder(item)
+            else:
+                self._enqueue_scheduled_command(item)
+        return due
+
+    async def _fire_reminder(self, item: dict[str, Any]) -> None:
+        body = str(item.get("message") or item.get("label") or "Reminder").strip()
+        spoken = body if body.lower().startswith("reminder") else f"Reminder: {body}"
+        log.info("firing reminder: %s", body)
+        bus.notification("Reminder", body, kind="reminder")
+        if getattr(self, "tts", None) is not None:
+            self.tts.say(spoken)
+
+    def _is_command_active(self) -> bool:
+        task = getattr(self, "task", None)
+        listening = getattr(self, "listening", False)
+        confirm = getattr(self, "confirm_future", None)
+        return bool(
+            (task is not None and not task.done())
+            or listening
+            or (confirm is not None and not confirm.done())
+        )
+
+    def _enqueue_scheduled_command(self, item: dict[str, Any]) -> None:
+        if not hasattr(self, "_scheduled_queue") or self._scheduled_queue is None:
+            self._scheduled_queue = deque()
+        self._scheduled_queue.append(item)
+        runner = getattr(self, "_scheduled_runner", None)
+        if runner is None or runner.done():
+            if hasattr(self, "_background") and self._background is not None:
+                self._scheduled_runner = self._spawn(self._drain_scheduled_queue())
+            else:
+                self._scheduled_runner = asyncio.create_task(self._drain_scheduled_queue())
+
+    async def _drain_scheduled_queue(self) -> None:
+        while self._scheduled_queue:
+            while self._is_command_active():
+                task = getattr(self, "task", None)
+                if task is not None and not task.done():
+                    await asyncio.gather(task, return_exceptions=True)
+                else:
+                    await asyncio.sleep(0.2)
+            if not self._scheduled_queue:
+                break
+            item = self._scheduled_queue.popleft()
+            if item.get("kind") == "workflow":
+                wf_name = str(item.get("workflow") or item.get("label") or "").strip()
+                cmd = f"Run the saved workflow '{wf_name}'." if wf_name else ""
+            else:
+                cmd = str(item.get("command") or item.get("label") or "").strip()
+            if not cmd:
+                continue
+            label = str(item.get("label") or cmd).strip()
+            log.info("firing scheduled %s: %s", item.get("kind"), label)
+            bus.notification("Scheduled task", label, kind="schedule")
+            await self.start_command(cmd, silent_ack=True)
+            task = getattr(self, "task", None)
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
 
     # -- the loop -----------------------------------------------------------
     async def _handle_audio(self, audio) -> None:

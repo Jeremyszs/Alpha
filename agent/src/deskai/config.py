@@ -152,6 +152,7 @@ settings = Settings()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 BROWSER_PAIRING_FILE = DATA_DIR / "browser-pairing.json"
 MEMORY_FILE = DATA_DIR / "memory.json"
+SCHEDULES_FILE = DATA_DIR / "schedules.json"
 ADAPTERS_DIR = AGENT_DIR / "adapters"
 SKILLS_DIR = AGENT_DIR / "skills"
 WORKFLOWS_DIR = DATA_DIR / "workflows"

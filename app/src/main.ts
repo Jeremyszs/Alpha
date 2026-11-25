@@ -2,7 +2,7 @@ import "@fontsource-variable/inter/opsz.css";
 import { springEasing } from "./spring";
 
 type AgentState = "idle" | "listening" | "working" | "confirm" | "speaking";
-type ViewState = AgentState | "done" | "stopped" | "recording";
+type ViewState = AgentState | "done" | "stopped" | "recording" | "notification";
 
 type Msg =
   | { type: "state"; state: AgentState; text: string }
@@ -13,7 +13,8 @@ type Msg =
   | { type: "marks"; items: Mark[] }
   | { type: "marks_remove"; ids: number[] }
   | { type: "progress"; step: number; total: number; label?: string }
-  | { type: "recording"; active: boolean; events?: number; status?: string };
+  | { type: "recording"; active: boolean; events?: number; status?: string }
+  | { type: "notification"; title: string; body?: string; kind?: string };
 
 type Mark = { id?: number; x: number; y: number; w: number; h: number; label: string; note: string; tone: "point" | "problem" };
 type MonitorBounds = { left: number; top: number; width: number; height: number; dpi?: number; primary: boolean };
@@ -85,6 +86,7 @@ const GLYPHS: Partial<Record<ViewState, string>> = {
   stopped: DISC + '<rect x="8" y="8" width="8" height="8" rx="1.6" fill="#fff"/>',
   confirm: DISC + '<path class="mark" d="M12 7v6.2"/><circle cx="12" cy="16.6" r="1.35" fill="#fff"/>',
   recording: '<circle class="rec-ring" cx="12" cy="12" r="9"/><circle class="rec-dot" cx="12" cy="12" r="5"/>',
+  notification: DISC + '<path class="mark" d="M12 7.2v4.8l3.2 2"/>',
 };
 
 // ---------------------------------------------------------------- pill state
@@ -183,6 +185,20 @@ function onRecording(active: boolean, events = 0, status = "") {
     }
   } else if (view === "recording") {
     show("idle");
+  }
+}
+
+function onNotification(title: string, body = "") {
+  if (isSecondaryMonitor) return;
+  const heading = title.trim();
+  const detail = body.trim();
+  const full = heading && detail ? `${heading}: ${detail}` : (detail || heading);
+  if (!full) return;
+  onCaption(full, false, true);
+  if (view === "idle" || view === "done" || view === "notification") {
+    clearTimeout(settleTimer);
+    show("notification", detail || heading);
+    settleTimer = window.setTimeout(showIdleOrRecording, 6000);
   }
 }
 
@@ -389,6 +405,8 @@ function handle(msg: Msg) {
       return onProgress(msg.step, msg.total, msg.label ?? "");
     case "recording":
       return onRecording(Boolean(msg.active), msg.events ?? 0, msg.status ?? "");
+    case "notification":
+      return onNotification(msg.title ?? "", msg.body ?? "");
   }
 }
 

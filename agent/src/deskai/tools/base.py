@@ -129,6 +129,11 @@ _LEARNING_RE = re.compile(
     r"workflow|workflows|record|recording|watch me|routine|routines|automate|automation|run)\b",
     re.I,
 )
+_SCHEDULE_RE = re.compile(
+    r"\b(timer|timers|remind|reminder|reminders|alarm|alarms|schedule|schedules|scheduled|"
+    r"cron|weekday|weekdays|weekend|weekends|daily|weekly|hourly|countdown)\b",
+    re.I,
+)
 
 
 def _recent_tool_names(history: list[dict[str, Any]], turns: int = 3) -> set[str]:
@@ -189,7 +194,7 @@ def select_tools(
             groups.add("uia")
             if has_vision:
                 groups.add("vision")
-        if _LEARNING_RE.search(cmd):
+        if _LEARNING_RE.search(cmd) or _SCHEDULE_RE.search(cmd):
             groups.add("learning")
         if re.search(r"\bmcp\b", cmd, re.I):
             groups.add("mcp")

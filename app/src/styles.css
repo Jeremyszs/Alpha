@@ -192,7 +192,8 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
 .pill[data-state="done"] .glyph,
 .pill[data-state="stopped"] .glyph,
 .pill[data-state="confirm"] .glyph,
-.pill[data-state="recording"] .glyph {
+.pill[data-state="recording"] .glyph,
+.pill[data-state="notification"] .glyph {
   opacity: 1;
   scale: 1;
 }
@@ -253,6 +254,9 @@ body[data-visibility="covered"] .stage:has(.pill[data-state="idle"]) {
   --tint: var(--red);
 }
 .pill[data-state="confirm"] {
+  --tint: var(--orange);
+}
+.pill[data-state="notification"] {
   --tint: var(--orange);
 }
 
