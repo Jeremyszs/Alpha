@@ -17,7 +17,7 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 6 | True Streaming Voice & Low-Latency Pipeline | `Done` | 2026-11-24 |
 | Phase 7 | Adaptive Recorded & AI-Authored Workflows | `Done` | 2026-11-24 |
 | Phase 8 | Personal Memory & Aliases | `Done` | 2026-11-24 |
-| Phase 9 | Dynamic Monitor Hot-Plug & Custom Hotkeys | `Not Started` | 2026-11-24 |
+| Phase 9 | Dynamic Monitor Hot-Plug & Custom Hotkeys | `Done` | 2026-11-25 |
 | Phase 10 | Timers, Reminders & Scheduled Workflows | `Not Started` | 2026-11-24 |
 | Phase 11 | Live Window / Screen Watcher | `Not Started` | 2026-11-24 |
 

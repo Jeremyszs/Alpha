@@ -378,3 +378,42 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 9 (Dynamic Monitor Hot-Plug & Custom Hotkeys)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-25 — Phase 9: Dynamic Monitor Hot-Plug & Custom Hotkeys
+
+### Status
+- `Done` (Event-driven Win32 `WM_DISPLAYCHANGE` monitor hot-plug reconciliation, configurable Spotlight & Panic hotkeys with live `RegisterHotKey` re-registration and conflict rollback, Settings → General Shortcuts UI with interactive key recorder, and Rust + Python unit tests all implemented and verified.)
+
+### Done
+- **Dynamic Monitor Hot-Plug (`app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `app/src-tauri/Cargo.toml`):**
+  - Replaced the 1-second monitor polling thread with a hidden top-level Win32 listener window (`DeskaiSystemListener`, `WS_POPUP`, `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` — not `HWND_MESSAGE` so Windows delivers broadcast messages) handling `WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_SETTINGCHANGE` (`SPI_SETWORKAREA`), and `WM_DEVICECHANGE` (`DBT_DEVNODES_CHANGED`) with a 180ms `SetTimer` debounce and a 3s drift fallback timer.
+  - Added deterministic `win::plan_overlay_reconciliation` to compute primary refits, secondary overlay creations/updates (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, `focused(false)`, click-through), and stale `overlay-*` closures when monitors are plugged in, unplugged, repositioned, or change DPI without restarting Deskai.
+- **Customizable Spotlight & Panic Hotkeys with Live Re-Registration (`app/src-tauri/src/hotkeys.rs`, `app/src-tauri/src/win.rs`, `app/src-tauri/src/lib.rs`, `agent/src/deskai/config.py`, `agent/src/deskai/hotkeys.py`, `.env.example`):**
+  - Added `DESKAI_COMMAND_HOTKEY` (default `Ctrl+Alt+Space`) and `DESKAI_PANIC_HOTKEY` (default `""`, meaning double-Esc `Esc Esc` only; optional single-chord global stop) to `.env.example`, `config.py`, and Tauri `settings_load`/`settings_save`.
+  - Built cross-platform hotkey parser/validator (`hotkeys::parse_hotkey` / `parse_hotkey_pair` in Rust, mirrored by `normalize_hotkey` in Python `hotkeys.py`) canonicalizing chords, blocking unmodified typing keys and duplicate Spotlight/Panic chords, and allowing `Esc Esc` / `Off` / empty for Panic.
+  - Added `SystemListenerHandle::apply_hotkeys` via `WM_APP_APPLY_HOTKEYS` to unregister old bindings and register new `RegisterHotKey` chords live on the Win32 listener thread, rolling back to the previous working bindings and returning a clear error message on conflict (`ERROR_HOTKEY_ALREADY_REGISTERED` → `"already in use by another application"`).
+  - Exposed `hotkeys_status` Tauri command and live-updated tray menu item labels (`Type a command… (...)` and `Stop (...)`) via `TrayItems` state.
+- **Settings → General Shortcuts UI (`app/src/settings.ts`, `app/src/settings.css`):**
+  - Added a **Shortcuts** group in Settings → General with Spotlight and Panic inputs, interactive **Record** key-capture buttons, live `Active` / `Conflict` / `Off` / `Esc Esc` status badges, inline conflict/success feedback banner, and **Apply Shortcuts** live persistence via `settings_save` without restarting the assistant (the bottom savebar also skips `agent_restart` when only shortcut keys changed).
+- **Tests (`app/src-tauri/src/hotkeys.rs`, `app/src-tauri/src/win.rs`, `agent/tests/test_hotkeys.py`):**
+  - Added 7 Rust unit tests covering hotkey parsing/canonicalization/validation/duplicate rejection and monitor hot-plug reconciliation (plug-in, unplug, reposition, DPI change).
+  - Added 3 Python unit tests in `agent/tests/test_hotkeys.py` covering `Settings` hotkey defaults/overrides/explicit-empty disable and `normalize_hotkey` validation.
+
+### Verification Run
+- `cargo check --manifest-path app/src-tauri/Cargo.toml`: **PASS** (`dev` profile, 0 warnings).
+- `cargo test --manifest-path app/src-tauri/Cargo.toml --lib`: **PASS** (7 passed, 0 failed).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 271ms).
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (89 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 91 total, 0 failures, 0 errors).
+
+### Missed / Deferred
+- Live physical multi-monitor hot-plug and live OS hotkey conflict smoke test on physical hardware (deterministic logic covered by Rust & Python unit tests).
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+- Note: Default `DESKAI_COMMAND_HOTKEY` is set to `Ctrl+Alt+Space` per Phase 9 spec; users who have another app bound to `Ctrl+Alt+Space` will see a clear conflict badge/message in Settings → General and can switch to `Ctrl+Shift+Space` (or any chord) live without restarting.
+
+### Next Recommended Step
+- Proceed to **Phase 10 (Timers, Reminders & Scheduled Workflows)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.

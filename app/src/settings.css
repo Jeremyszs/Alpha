@@ -1284,6 +1284,17 @@ body {
   word-break: break-word;
 }
 
+.hotkey-control {
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.hotkey-field {
+  width: 196px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wf-rec-dot {
     animation: none;

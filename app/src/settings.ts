@@ -45,7 +45,10 @@ const PAGES: Page[] = [
       { title: "Calling the assistant", fields: [
         { kind: "select", key: "DESKAI_PTT_KEY", label: "Push to talk", hint: "Hold to speak", options: KEYS },
         { kind: "text", key: "DESKAI_WAKE_WORD", label: "Wake word", hint: "Say it, then your command. Leave empty for push to talk only", placeholder: "Off" },
-      ], note: "Press Esc twice at any time to stop everything the assistant is doing." },
+      ] },
+      { title: "Shortcuts", note: "Changes apply immediately without restarting Deskai. Double-tapping Esc always stops Deskai even when a custom Panic shortcut is set.", fields: [
+        { kind: "custom", id: "hotkeys" },
+      ] },
       { title: "Interrupting", fields: [
         { kind: "toggle", key: "DESKAI_BARGE_IN", label: "Stop when I talk", hint: "Start speaking while it answers and it stops to listen" },
         { kind: "segmented", key: "DESKAI_BARGE_IN_SENSITIVITY", label: "Sensitivity", hint: "Strict ignores more background noise", options: [["1.3", "Easy"], ["1.6", "Normal"], ["2.2", "Strict"]] },
@@ -179,8 +182,11 @@ type WorkflowEditorState = {
 type WorkflowChatMsg = { role: "user" | "assistant"; text: string; tools?: string[]; ok?: boolean };
 type MemoryItem = { id: string; key: string; value: string; category: string; updated_at: string };
 type MemoryEditorState = { mode: "create" | "edit"; id: string | null; key: string; value: string; category: string };
+type HotkeySlotStatus = { configured: string; active: boolean; error: string | null };
+type HotkeyStatus = { command: HotkeySlotStatus; panic: HotkeySlotStatus };
 
 const MEMORY_CATEGORIES = ["general", "alias", "preference", "path", "contact", "app"];
+const HOTKEY_KEYS = new Set(["DESKAI_COMMAND_HOTKEY", "DESKAI_PANIC_HOTKEY"]);
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 let saved: Values = {};
@@ -207,6 +213,10 @@ let memoryItems: MemoryItem[] | null = null;
 let memNotice: { ok: boolean; message: string } | null = null;
 let memEditor: MemoryEditorState | null = null;
 let memFilter = "";
+let hotkeyStatus: HotkeyStatus | null = null;
+let hotkeyNotice: { ok: boolean; message: string } | null = null;
+let hotkeyRecordingKey: string | null = null;
+let hotkeyApplying = false;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const nav = $<HTMLUListElement>("nav");
@@ -219,11 +229,25 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const dirty = () => Object.keys(values).some((k) => (values[k] ?? "") !== (saved[k] ?? ""));
+const dirtyKeys = () => Object.keys(values).filter((k) => (values[k] ?? "") !== (saved[k] ?? ""));
+const dirty = () => dirtyKeys().length > 0;
+const onlyHotkeysDirty = () => {
+  const keys = dirtyKeys();
+  return keys.length > 0 && keys.every((k) => HOTKEY_KEYS.has(k));
+};
+
+function updateSavebar() {
+  const isDirty = dirty();
+  savebar.classList.toggle("on", isDirty);
+  const apply = $<HTMLButtonElement>("apply");
+  if (!apply.disabled) {
+    apply.textContent = onlyHotkeysDirty() ? "Apply Shortcuts" : "Apply and Restart";
+  }
+}
 
 function set(key: string, value: string, rerender = false) {
   values[key] = value;
-  savebar.classList.toggle("on", dirty());
+  updateSavebar();
   if (rerender) render();
 }
 
@@ -278,6 +302,68 @@ function fieldHtml(f: Field): string {
 }
 
 function customHtml(id: string): string {
+  if (id === "hotkeys") {
+    const cmdVal = values.DESKAI_COMMAND_HOTKEY ?? "";
+    const panicVal = values.DESKAI_PANIC_HOTKEY ?? "";
+    const hotkeysDirty = (values.DESKAI_COMMAND_HOTKEY ?? "") !== (saved.DESKAI_COMMAND_HOTKEY ?? "")
+      || (values.DESKAI_PANIC_HOTKEY ?? "") !== (saved.DESKAI_PANIC_HOTKEY ?? "");
+
+    const slotBadge = (slot: HotkeySlotStatus | undefined, fallbackLabel: string) => {
+      if (!slot) return "";
+      if (slot.error) return `<span class="mic-state" data-state="muted" title="${esc(slot.error)}">Conflict</span>`;
+      if (slot.active) return `<span class="mic-state" data-state="live">Active</span>`;
+      return `<span class="mic-state" data-state="silent">${esc(fallbackLabel)}</span>`;
+    };
+
+    const row = (
+      key: string,
+      label: string,
+      hint: string,
+      val: string,
+      placeholder: string,
+      badge: string,
+    ) => {
+      const recording = hotkeyRecordingKey === key;
+      return `<div class="row">
+        ${labelHtml(label, hint)}
+        <div class="row-control hotkey-control">
+          ${badge}
+          <input class="field hotkey-field" data-key="${key}" value="${esc(val)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off">
+          <button class="btn btn-small ${recording ? "btn-primary" : ""}" type="button" data-hotkey-record="${key}">${recording ? "Press keys…" : "Record"}</button>
+        </div>
+      </div>`;
+    };
+
+    const notice = hotkeyNotice
+      ? `<div class="row"><div class="activity-notice" style="flex:1"><span class="badge ${hotkeyNotice.ok ? "ok" : "bad"}">${hotkeyNotice.ok ? CHECK : CROSS}</span><span>${esc(hotkeyNotice.message)}</span></div></div>`
+      : "";
+    const applyRow = hotkeysDirty
+      ? `<div class="row">${labelHtml("Apply shortcut changes", "Re-registers global hotkeys live without restarting")}<div class="row-control">
+          <button class="btn btn-small btn-primary" type="button" data-action="apply-hotkeys" ${hotkeyApplying ? "disabled" : ""}>${hotkeyApplying ? "Applying…" : "Apply Shortcuts"}</button>
+        </div></div>`
+      : "";
+
+    return [
+      row(
+        "DESKAI_COMMAND_HOTKEY",
+        "Spotlight command",
+        "Open quick text-command bar from anywhere",
+        cmdVal,
+        "Ctrl+Alt+Space",
+        slotBadge(hotkeyStatus?.command, "Off"),
+      ),
+      row(
+        "DESKAI_PANIC_HOTKEY",
+        "Panic stop",
+        "Optional single-chord stop (Esc Esc always works)",
+        panicVal,
+        "Esc Esc (or e.g. Ctrl+Alt+Backspace)",
+        slotBadge(hotkeyStatus?.panic, "Esc Esc"),
+      ),
+      applyRow,
+      notice,
+    ].join("");
+  }
   if (id === "probe") {
     let checks = "";
     if (probe === "running") checks = `<div class="check"><span class="spinner"></span><small>Talking to the model…</small></div>`;
@@ -766,8 +852,20 @@ content.addEventListener("click", (e) => {
   }
   const open = t.closest<HTMLButtonElement>("[data-open]");
   if (open && inTauri) return void call("open_folder", { which: open.dataset.open });
+  const hkRec = t.closest<HTMLButtonElement>("[data-hotkey-record]");
+  if (hkRec) {
+    const key = hkRec.dataset.hotkeyRecord!;
+    hotkeyRecordingKey = hotkeyRecordingKey === key ? null : key;
+    hotkeyNotice = hotkeyRecordingKey
+      ? { ok: true, message: "Press your desired key combination now (Esc to cancel)." }
+      : null;
+    render();
+    return;
+  }
   const action = t.closest<HTMLButtonElement>("[data-action]")?.dataset.action;
-  if (action === "probe") {
+  if (action === "apply-hotkeys") {
+    void applyHotkeysLive();
+  } else if (action === "probe") {
     probe = "running";
     send({ type: "probe" });
     render();
@@ -884,31 +982,131 @@ content.addEventListener("keydown", (e) => {
   }
 });
 
+function formatHotkeyEvent(e: KeyboardEvent): string | null {
+  const key = e.key;
+  if (key === "Control" || key === "Shift" || key === "Alt" || key === "Meta") {
+    return null;
+  }
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Win");
+
+  let main = "";
+  if (key === " " || e.code === "Space") main = "Space";
+  else if (key === "Escape") main = "Esc";
+  else if (key === "ArrowUp") main = "Up";
+  else if (key === "ArrowDown") main = "Down";
+  else if (key === "ArrowLeft") main = "Left";
+  else if (key === "ArrowRight") main = "Right";
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(key)) main = key.toUpperCase();
+  else if (key.length === 1 && /[a-zA-Z0-9]/.test(key)) main = key.toUpperCase();
+  else if (["Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "Tab", "Enter", "Pause", "ScrollLock", "PrintScreen"].includes(key)) {
+    main = key;
+  } else if (key.length === 1 && "`-=[]\\;',./".includes(key)) {
+    main = key;
+  } else {
+    return null;
+  }
+
+  return [...mods, main].join("+");
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!hotkeyRecordingKey) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+    hotkeyRecordingKey = null;
+    hotkeyNotice = null;
+    render();
+    return;
+  }
+  const chord = formatHotkeyEvent(e);
+  if (!chord) return;
+  const targetKey = hotkeyRecordingKey;
+  hotkeyRecordingKey = null;
+  hotkeyNotice = null;
+  set(targetKey, chord, true);
+}, true);
+
+async function applyHotkeysLive() {
+  if (hotkeyApplying) return;
+  hotkeyApplying = true;
+  hotkeyNotice = null;
+  render();
+  const changed: Values = {
+    DESKAI_COMMAND_HOTKEY: values.DESKAI_COMMAND_HOTKEY ?? "",
+    DESKAI_PANIC_HOTKEY: values.DESKAI_PANIC_HOTKEY ?? "",
+  };
+  try {
+    if (inTauri) {
+      const status = await call<HotkeyStatus>("settings_save", { values: changed });
+      hotkeyStatus = status;
+      values.DESKAI_COMMAND_HOTKEY = status.command.configured;
+      values.DESKAI_PANIC_HOTKEY = status.panic.configured;
+    }
+    saved.DESKAI_COMMAND_HOTKEY = values.DESKAI_COMMAND_HOTKEY ?? "";
+    saved.DESKAI_PANIC_HOTKEY = values.DESKAI_PANIC_HOTKEY ?? "";
+    const activeSummary = [
+      saved.DESKAI_COMMAND_HOTKEY ? `Spotlight: ${saved.DESKAI_COMMAND_HOTKEY}` : "Spotlight: Off",
+      saved.DESKAI_PANIC_HOTKEY ? `Panic: ${saved.DESKAI_PANIC_HOTKEY}` : "Panic: Esc Esc",
+    ].join(" · ");
+    hotkeyNotice = { ok: true, message: `Shortcuts applied live (${activeSummary}).` };
+    updateSavebar();
+  } catch (err) {
+    hotkeyNotice = { ok: false, message: String(err) };
+  } finally {
+    hotkeyApplying = false;
+    render();
+  }
+}
+
 $("revert").addEventListener("click", () => {
   values = { ...saved };
-  savebar.classList.remove("on");
+  hotkeyRecordingKey = null;
+  hotkeyNotice = null;
+  updateSavebar();
   render();
 });
 
 $("apply").addEventListener("click", async () => {
   const apply = $<HTMLButtonElement>("apply");
+  const hotkeysOnly = onlyHotkeysDirty();
   apply.disabled = true;
-  apply.textContent = "Restarting…";
+  apply.textContent = hotkeysOnly ? "Applying…" : "Restarting…";
   const changed = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== (saved[k] ?? "")));
+  const touchesHotkeys = Object.keys(changed).some((k) => HOTKEY_KEYS.has(k));
   try {
     if (inTauri) {
-      await call("settings_save", { values: changed });
-      await call("agent_restart");
+      const status = await call<HotkeyStatus>("settings_save", { values: changed });
+      if (touchesHotkeys) {
+        hotkeyStatus = status;
+        if ("DESKAI_COMMAND_HOTKEY" in changed) values.DESKAI_COMMAND_HOTKEY = status.command.configured;
+        if ("DESKAI_PANIC_HOTKEY" in changed) values.DESKAI_PANIC_HOTKEY = status.panic.configured;
+        hotkeyNotice = { ok: true, message: "Shortcuts applied live without restarting." };
+      }
+      if (!hotkeysOnly) {
+        await call("agent_restart");
+      }
     }
     saved = { ...values };
-    probe = null;
-    mics = null;
+    if (!hotkeysOnly) {
+      probe = null;
+      mics = null;
+    }
     savebar.classList.remove("on");
   } catch (err) {
-    alert(String(err));
+    if (touchesHotkeys) {
+      hotkeyNotice = { ok: false, message: String(err) };
+      current = "general";
+    } else {
+      alert(String(err));
+    }
   } finally {
     apply.disabled = false;
-    apply.textContent = "Apply and Restart";
+    updateSavebar();
     render();
   }
 });
@@ -1088,10 +1286,21 @@ async function load() {
   if (inTauri) {
     const res = await call<{ values: Values }>("settings_load");
     saved = res.values;
+    hotkeyStatus = await call<HotkeyStatus>("hotkeys_status").catch(() => null);
+    if (hotkeyStatus) {
+      const errs = [hotkeyStatus.command.error, hotkeyStatus.panic.error].filter(Boolean);
+      if (errs.length > 0) {
+        hotkeyNotice = { ok: false, message: errs.join(" ") };
+      }
+    }
     void connect();
   } else {
     // browser preview with sample values
-    saved = { DESKAI_AGENT_NAME: "Deskai", DESKAI_ACK: "On it.", DESKAI_PTT_KEY: "ctrl_r", DESKAI_BASE_URL: "https://api.example.com/v1", DESKAI_API_KEY: "sk-demo", DESKAI_MODEL: "deepseek-v4.1-flash", DESKAI_VISION: "1", DESKAI_TOOL_MODE: "native", DESKAI_MODEL_TIMEOUT: "20", DESKAI_TTS_CLOUD: "1", DESKAI_TTS_VOICE: "Kore", DESKAI_TTS_SPEED: "1.0", DESKAI_TTS_FORMAT: "pcm", DESKAI_TTS_ENGINE: "piper", DESKAI_PIPER_VOICE: "en_US-lessac-medium", DESKAI_STT_MODEL: "large-v3-turbo", DESKAI_STT_LANGUAGE: "en", DESKAI_STT_CLOUD: "0", DESKAI_MIC: "Microphone Array (Realtek" };
+    saved = { DESKAI_AGENT_NAME: "Deskai", DESKAI_ACK: "On it.", DESKAI_PTT_KEY: "ctrl_r", DESKAI_COMMAND_HOTKEY: "Ctrl+Alt+Space", DESKAI_PANIC_HOTKEY: "", DESKAI_BASE_URL: "https://api.example.com/v1", DESKAI_API_KEY: "sk-demo", DESKAI_MODEL: "deepseek-v4.1-flash", DESKAI_VISION: "1", DESKAI_TOOL_MODE: "native", DESKAI_MODEL_TIMEOUT: "20", DESKAI_TTS_CLOUD: "1", DESKAI_TTS_VOICE: "Kore", DESKAI_TTS_SPEED: "1.0", DESKAI_TTS_FORMAT: "pcm", DESKAI_TTS_ENGINE: "piper", DESKAI_PIPER_VOICE: "en_US-lessac-medium", DESKAI_STT_MODEL: "large-v3-turbo", DESKAI_STT_LANGUAGE: "en", DESKAI_STT_CLOUD: "0", DESKAI_MIC: "Microphone Array (Realtek" };
+    hotkeyStatus = {
+      command: { configured: "Ctrl+Alt+Space", active: true, error: null },
+      panic: { configured: "", active: false, error: null },
+    };
     mics = [{ name: "Microphone Array (Realtek(R) Audio)", match: "Microphone Array (Realtek(R) Au", state: "live" }, { name: "Microphone Array (InstaShare 2 - Driver only)", match: "Microphone Array (InstaShare 2 ", state: "fake" }];
     probe = { streaming: { ok: true, detail: "first token 0.66s" }, "tool calling": { ok: true, detail: "" }, vision: { ok: false, detail: "not supported" } };
     historyItems = [
@@ -1129,7 +1338,10 @@ async function load() {
   saved.DESKAI_STT_CLOUD ??= "1";
   saved.DESKAI_BARGE_IN ??= "1";
   saved.DESKAI_BARGE_IN_SENSITIVITY ??= "1.6";
+  saved.DESKAI_COMMAND_HOTKEY ??= "Ctrl+Alt+Space";
+  saved.DESKAI_PANIC_HOTKEY ??= "";
   values = { ...saved };
+  updateSavebar();
   render();
 }
 

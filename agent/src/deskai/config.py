@@ -15,6 +15,8 @@ AGENT_DIR = Path(__file__).resolve().parents[2]  # .../Deskai/agent
 ROOT_DIR = AGENT_DIR.parent  # .../Deskai
 # Deterministic Chrome extension ID derived from the public "key" in extension/manifest.json.
 DEFAULT_BRIDGE_EXTENSION_ID = "kmnondacoaocpjcbppnbahjhkamdmida"
+DEFAULT_COMMAND_HOTKEY = "Ctrl+Alt+Space"
+DEFAULT_PANIC_HOTKEY = ""
 # ~/.deskai rather than %LOCALAPPDATA%: Windows redirects AppData for apps
 # launched from packaged (MSIX) programs, which would split logs, the Chrome
 # profile and the trash into two places depending on how Deskai was started.
@@ -75,6 +77,8 @@ class Settings:
 
     # Input
     ptt_key: str = field(default_factory=lambda: _env("PTT_KEY", "ctrl_r"))
+    command_hotkey: str = field(default_factory=lambda: _env("COMMAND_HOTKEY", DEFAULT_COMMAND_HOTKEY))
+    panic_hotkey: str = field(default_factory=lambda: _env("PANIC_HOTKEY", DEFAULT_PANIC_HOTKEY))
     wake_word: str = field(default_factory=lambda: _env("WAKE_WORD"))  # e.g. "jarvis"; empty = off
     panic_window: float = 0.5  # seconds between the two Esc presses
     # stop talking as soon as the user speaks over an answer

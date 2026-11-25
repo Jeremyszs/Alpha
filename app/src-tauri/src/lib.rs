@@ -15,6 +15,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
+mod hotkeys;
 #[cfg(windows)]
 mod win;
 
@@ -30,6 +31,14 @@ struct Agent {
 
 #[cfg(windows)]
 struct OverlayBounds(Mutex<HashMap<String, win::MonitorBounds>>);
+
+#[cfg(windows)]
+struct SystemListenerState(Mutex<Option<win::SystemListenerHandle>>);
+
+struct TrayItems {
+    command: Mutex<Option<MenuItem<tauri::Wry>>>,
+    stop: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
 
 struct CommandOpenedAt(Mutex<Option<Instant>>);
 
@@ -196,6 +205,85 @@ fn quote(v: &str) -> String {
     }
 }
 
+fn load_effective_env() -> HashMap<String, String> {
+    let example = std::fs::read_to_string(root_dir().join(".env.example")).unwrap_or_default();
+    let mut values = parse_env(&example);
+    if let Ok(current) = std::fs::read_to_string(env_path()) {
+        values.extend(parse_env(&current));
+    }
+    values
+}
+
+fn configured_hotkeys(values: &HashMap<String, String>) -> (String, String) {
+    let cmd = values
+        .get("DESKAI_COMMAND_HOTKEY")
+        .cloned()
+        .unwrap_or_else(|| hotkeys::DEFAULT_COMMAND_HOTKEY.to_string());
+    let panic = values
+        .get("DESKAI_PANIC_HOTKEY")
+        .cloned()
+        .unwrap_or_else(|| hotkeys::DEFAULT_PANIC_HOTKEY.to_string());
+    (cmd, panic)
+}
+
+fn format_command_menu_label(canonical: &str) -> String {
+    if canonical.is_empty() {
+        "Type a command…".to_string()
+    } else {
+        format!("Type a command… ({canonical})")
+    }
+}
+
+fn format_stop_menu_label(canonical: &str) -> String {
+    if canonical.is_empty() {
+        "Stop (Esc Esc)".to_string()
+    } else {
+        format!("Stop ({canonical} / Esc Esc)")
+    }
+}
+
+fn update_tray_hotkey_labels(app: &AppHandle, status: &hotkeys::HotkeyStatus) {
+    let tray = app.state::<TrayItems>();
+    if let Ok(guard) = tray.command.lock() {
+        if let Some(item) = guard.as_ref() {
+            let label = if status.command.active {
+                format_command_menu_label(&status.command.configured)
+            } else {
+                format_command_menu_label("")
+            };
+            let _ = item.set_text(label);
+        }
+    }
+    if let Ok(guard) = tray.stop.lock() {
+        if let Some(item) = guard.as_ref() {
+            let label = if status.panic.active {
+                format_stop_menu_label(&status.panic.configured)
+            } else {
+                format_stop_menu_label("")
+            };
+            let _ = item.set_text(label);
+        }
+    };
+}
+
+fn current_hotkey_status(app: &AppHandle) -> hotkeys::HotkeyStatus {
+    #[cfg(windows)]
+    {
+        if let Ok(guard) = app.state::<SystemListenerState>().0.lock() {
+            if let Some(handle) = guard.as_ref() {
+                return handle.status();
+            }
+        }
+    }
+    let _ = app;
+    hotkeys::HotkeyStatus::default()
+}
+
+#[tauri::command]
+fn hotkeys_status(app: AppHandle) -> hotkeys::HotkeyStatus {
+    current_hotkey_status(&app)
+}
+
 #[tauri::command]
 fn settings_load() -> Result<serde_json::Value, String> {
     let example = std::fs::read_to_string(root_dir().join(".env.example")).unwrap_or_default();
@@ -205,12 +293,63 @@ fn settings_load() -> Result<serde_json::Value, String> {
         let current = std::fs::read_to_string(env_path()).map_err(|e| e.to_string())?;
         values.extend(parse_env(&current));
     }
+    values
+        .entry("DESKAI_COMMAND_HOTKEY".into())
+        .or_insert_with(|| hotkeys::DEFAULT_COMMAND_HOTKEY.to_string());
+    values
+        .entry("DESKAI_PANIC_HOTKEY".into())
+        .or_insert_with(|| hotkeys::DEFAULT_PANIC_HOTKEY.to_string());
     Ok(serde_json::json!({ "values": values, "path": env_path(), "exists": exists }))
 }
 
 /// Update the given keys in .env, keeping comments and order; new keys are appended.
+/// If hotkey keys are included, validates and re-registers them live via RegisterHotKey
+/// without requiring a restart (rolling back and returning a clear error on conflict).
 #[tauri::command]
-fn settings_save(values: HashMap<String, String>) -> Result<(), String> {
+fn settings_save(
+    app: AppHandle,
+    mut values: HashMap<String, String>,
+) -> Result<hotkeys::HotkeyStatus, String> {
+    let hotkeys_touched = values.contains_key("DESKAI_COMMAND_HOTKEY")
+        || values.contains_key("DESKAI_PANIC_HOTKEY");
+
+    let mut live_status = current_hotkey_status(&app);
+    if hotkeys_touched {
+        let mut merged = load_effective_env();
+        merged.extend(values.clone());
+        let (cmd_raw, panic_raw) = configured_hotkeys(&merged);
+        let (cmd_spec, panic_spec) = hotkeys::parse_hotkey_pair(&cmd_raw, &panic_raw)?;
+
+        if values.contains_key("DESKAI_COMMAND_HOTKEY") {
+            values.insert(
+                "DESKAI_COMMAND_HOTKEY".into(),
+                cmd_spec
+                    .as_ref()
+                    .map(|s| s.canonical.clone())
+                    .unwrap_or_default(),
+            );
+        }
+        if values.contains_key("DESKAI_PANIC_HOTKEY") {
+            values.insert(
+                "DESKAI_PANIC_HOTKEY".into(),
+                panic_spec
+                    .as_ref()
+                    .map(|s| s.canonical.clone())
+                    .unwrap_or_default(),
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let listener_state = app.state::<SystemListenerState>();
+            let guard = listener_state.0.lock().map_err(|e| e.to_string())?;
+            if let Some(handle) = guard.as_ref() {
+                live_status = handle.apply_hotkeys(cmd_spec, panic_spec, true)?;
+                update_tray_hotkey_labels(&app, &live_status);
+            }
+        }
+    }
+
     let base = std::fs::read_to_string(env_path())
         .or_else(|_| std::fs::read_to_string(root_dir().join(".env.example")))
         .unwrap_or_default();
@@ -234,7 +373,8 @@ fn settings_save(values: HashMap<String, String>) -> Result<(), String> {
     for (k, v) in rest {
         out.push(format!("{}={}", k, quote(&v)));
     }
-    std::fs::write(env_path(), out.join("\n") + "\n").map_err(|e| e.to_string())
+    std::fs::write(env_path(), out.join("\n") + "\n").map_err(|e| e.to_string())?;
+    Ok(live_status)
 }
 
 #[tauri::command]
@@ -386,40 +526,54 @@ fn attach_overlay_dpi_guard(app: &AppHandle, window: &tauri::WebviewWindow) {
 #[cfg(windows)]
 fn sync_monitor_overlays(app: &AppHandle) {
     let monitors = win::list_monitors();
-    let primary = monitors
-        .iter()
-        .copied()
-        .find(|m| m.primary)
-        .unwrap_or_else(win::primary_bounds);
-    let secondaries: Vec<win::MonitorBounds> = monitors.into_iter().filter(|m| !m.primary).collect();
+    let existing_map = app
+        .state::<OverlayBounds>()
+        .0
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let open_secondary_labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with("overlay-"))
+        .cloned()
+        .collect();
+    let plan = win::plan_overlay_reconciliation(
+        &existing_map,
+        &open_secondary_labels,
+        &monitors,
+        win::primary_bounds(),
+    );
 
     if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
-        map.insert("overlay".into(), primary);
+        map.insert("overlay".into(), plan.primary);
     }
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let should_refit = overlay
+        let drifted = overlay
             .hwnd()
-            .map(|h| win::needs_refit(h.0 as isize, primary))
+            .map(|h| win::needs_refit(h.0 as isize, plan.primary))
             .unwrap_or(true);
-        if should_refit {
-            win::fit_overlay_window(&overlay, primary);
+        if plan.primary_changed || drifted {
+            win::fit_overlay_window(&overlay, plan.primary);
         } else {
-            let _ = overlay.emit("overlay-bounds-changed", primary);
+            let _ = overlay.emit("overlay-bounds-changed", plan.primary);
         }
     }
 
-    let mut active_labels: std::collections::HashSet<String> = std::collections::HashSet::new();
-    active_labels.insert("overlay".into());
-
-    for (idx, mon) in secondaries.into_iter().enumerate() {
-        let label = format!("overlay-{}", idx + 1);
-        active_labels.insert(label.clone());
+    for (label, mon, changed) in plan.secondaries {
         if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
             map.insert(label.clone(), mon);
         }
 
         if let Some(existing) = app.get_webview_window(&label) {
-            win::fit_overlay_window(&existing, mon);
+            let drifted = existing
+                .hwnd()
+                .map(|h| win::needs_refit(h.0 as isize, mon))
+                .unwrap_or(true);
+            if changed || drifted {
+                let _ = existing.set_ignore_cursor_events(true);
+                win::fit_overlay_window(&existing, mon);
+            }
             continue;
         }
 
@@ -452,62 +606,18 @@ fn sync_monitor_overlays(app: &AppHandle) {
     }
 
     // Close and clean up any overlays for unplugged monitors.
-    let stale: Vec<String> = app
-        .state::<OverlayBounds>()
-        .0
-        .lock()
-        .ok()
-        .map(|map| {
-            map.keys()
-                .filter(|k| k.starts_with("overlay-") && !active_labels.contains(*k))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    if !stale.is_empty() {
+    if !plan.to_close.is_empty() {
         if let Ok(mut map) = app.state::<OverlayBounds>().0.lock() {
-            for k in &stale {
+            for k in &plan.to_close {
                 map.remove(k);
             }
         }
-        for k in stale {
+        for k in plan.to_close {
             if let Some(w) = app.get_webview_window(&k) {
                 let _ = w.close();
             }
         }
     }
-}
-
-#[cfg(windows)]
-fn watch_monitors(app: AppHandle) {
-    std::thread::spawn(move || {
-        let mut last = win::list_monitors();
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-            let now = win::list_monitors();
-            let layout_changed = now != last;
-            let mut drifted = false;
-            if !layout_changed {
-                if let Ok(map) = app.state::<OverlayBounds>().0.lock() {
-                    for (label, b) in map.iter() {
-                        if let Some(w) = app.get_webview_window(label) {
-                            if let Ok(h) = w.hwnd() {
-                                if win::needs_refit(h.0 as isize, *b) {
-                                    drifted = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if layout_changed || drifted {
-                last = now;
-                let h = app.clone();
-                let _ = app.run_on_main_thread(move || sync_monitor_overlays(&h));
-            }
-        }
-    });
 }
 
 fn needs_setup() -> bool {
@@ -516,16 +626,63 @@ fn needs_setup() -> bool {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .manage(spawn_agent())
         .manage(OverlayBounds(Mutex::new(HashMap::new())))
-        .manage(CommandOpenedAt(Mutex::new(None)))
+        .manage(TrayItems {
+            command: Mutex::new(None),
+            stop: Mutex::new(None),
+        })
+        .manage(CommandOpenedAt(Mutex::new(None)));
+
+    #[cfg(windows)]
+    {
+        builder = builder.manage(SystemListenerState(Mutex::new(None)));
+    }
+
+    builder
         .invoke_handler(tauri::generate_handler![
-            ws_url, overlay_bounds, agent_restart, settings_load, settings_save, open_folder, hide_command
+            ws_url,
+            overlay_bounds,
+            agent_restart,
+            settings_load,
+            settings_save,
+            hotkeys_status,
+            open_folder,
+            hide_command
         ])
         .setup(|app| {
             let overlay = app.get_webview_window("overlay").expect("overlay window");
             overlay.set_ignore_cursor_events(true)?;
+
+            let env_vals = load_effective_env();
+            let (cmd_raw, panic_raw) = configured_hotkeys(&env_vals);
+            let (initial_cmd_spec, initial_panic_spec) =
+                match hotkeys::parse_hotkey_pair(&cmd_raw, &panic_raw) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        eprintln!("invalid configured hotkey in .env ({e}); falling back to defaults");
+                        (
+                            hotkeys::parse_hotkey(hotkeys::DEFAULT_COMMAND_HOTKEY, false)
+                                .ok()
+                                .flatten(),
+                            None,
+                        )
+                    }
+                };
+            let init_cmd_label = format_command_menu_label(
+                initial_cmd_spec
+                    .as_ref()
+                    .map(|s| s.canonical.as_str())
+                    .unwrap_or(""),
+            );
+            let init_stop_label = format_stop_menu_label(
+                initial_panic_spec
+                    .as_ref()
+                    .map(|s| s.canonical.as_str())
+                    .unwrap_or(""),
+            );
+
             #[cfg(windows)]
             {
                 let primary = win::primary_bounds();
@@ -537,18 +694,22 @@ pub fn run() {
                 let hwnd = overlay.hwnd()?.0 as isize;
                 win::watch_visibility(hwnd, overlay.clone());
 
-                // Create/fit DPI-exact click-through overlays for all monitors and keep
-                // them synced across resolution, zoom scale, rotation, or hot-plug changes.
+                // Create/fit DPI-exact click-through overlays for all monitors.
                 sync_monitor_overlays(app.handle());
-                watch_monitors(app.handle().clone());
             }
 
-            let type_cmd = MenuItem::with_id(app, "command", "Type a command… (Ctrl+Shift+Space)", true, None::<&str>)?;
+            let type_cmd = MenuItem::with_id(app, "command", init_cmd_label, true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
-            let stop = MenuItem::with_id(app, "stop", "Stop (Esc Esc)", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop", init_stop_label, true, None::<&str>)?;
             let restart = MenuItem::with_id(app, "restart", "Restart Assistant", true, None::<&str>)?;
             let logs = MenuItem::with_id(app, "logs", "Open Logs Folder", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Deskai", true, None::<&str>)?;
+            if let Ok(mut slot) = app.state::<TrayItems>().command.lock() {
+                *slot = Some(type_cmd.clone());
+            }
+            if let Ok(mut slot) = app.state::<TrayItems>().stop.lock() {
+                *slot = Some(stop.clone());
+            }
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&type_cmd, &settings, &sep1, &stop, &restart, &logs, &sep2, &quit])?;
@@ -581,11 +742,28 @@ pub fn run() {
 
             #[cfg(windows)]
             {
-                let handle = app.handle().clone();
-                win::watch_command_hotkey(move || {
-                    let h = handle.clone();
-                    let _ = handle.run_on_main_thread(move || open_command(&h, true));
-                });
+                let h_display = app.handle().clone();
+                let h_cmd = app.handle().clone();
+                let h_panic = app.handle().clone();
+                let listener = win::start_system_listener(
+                    move || {
+                        let h = h_display.clone();
+                        let _ = h_display.run_on_main_thread(move || sync_monitor_overlays(&h));
+                    },
+                    move || {
+                        let h = h_cmd.clone();
+                        let _ = h_cmd.run_on_main_thread(move || open_command(&h, true));
+                    },
+                    move || {
+                        let _ = h_panic.emit_to("overlay", "panic-request", ());
+                    },
+                );
+                if let Ok(status) = listener.apply_hotkeys(initial_cmd_spec, initial_panic_spec, false) {
+                    update_tray_hotkey_labels(app.handle(), &status);
+                }
+                if let Ok(mut slot) = app.state::<SystemListenerState>().0.lock() {
+                    *slot = Some(listener);
+                }
             }
 
             if needs_setup() || std::env::var_os("DESKAI_OPEN_SETTINGS").is_some() {
