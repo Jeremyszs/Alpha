@@ -458,3 +458,42 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 11 (Live Window / Screen Watcher)** or **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 11: Live Window / Screen Watcher
+
+### Status
+- `Done` (Zero-LLM local window watcher with `text_match` on `COM_POOL` and `stabilize` perceptual dHash + pixel-diff detection, `watch_window` / `stop_watching` tools, Dynamic Island active-watch indicator, voice `"stop watching"` & `Esc Esc` panic cancellation, voice + Island completion/timeout announcements, and unit tests all implemented and verified.)
+
+### Done
+- **Zero-LLM Window Watcher & Tools (`agent/src/deskai/tools/watcher.py`, `agent/src/deskai/tools/__init__.py`, `agent/src/deskai/tools/base.py`, `agent/src/deskai/prompt.py`):**
+  - Created `WindowWatcher` (`watcher` singleton) and registered `watch_window(window, condition, mode="stabilize"|"text_match", poll_seconds=4, timeout_minutes=60)` and `stop_watching(window="")` in the `learning` tool group (with `_WATCH_RE` routing keywords in `tools/base.py` and concise `Live window watcher` guidance in `prompt.py`).
+  - **`text_match` mode:** Polls window title and visible UI Automation text/values on `COM_POOL` (`_collect_window_text_com`) with case-insensitive regex / literal matching and zero LLM calls.
+  - **`stabilize` mode:** Captures lightweight downscaled RGB snapshots of the target window rect via `mss` + Pillow, computes a 64-bit dHash (`compute_dhash` / `hamming_distance`) and 64×36 grayscale normalized pixel diff (`frame_diff_ratio`), and triggers once the window remains unchanged for `K` consecutive polls (~16s default).
+  - Handles window-closed detection, timeout cleanup, replacing duplicate watches on the same `hwnd`, and `Result(..., untrusted=True)` wrapping.
+- **Bus, Agent Lifecycle & Cancellation (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`):**
+  - Added `bus.watching(active, count, label, mode)` with `_last_watching` replay on overlay reconnect.
+  - Wired `window_watcher.on_event = self._on_watch_event` in `Agent.run()` to announce matches, stabilization, window closure, and timeouts via `tts.say` + non-focus-stealing `bus.notification(..., kind="watch")`.
+  - Added zero-LLM `STOP_WATCH_WORDS` fast-path (`"stop watching"`, `"cancel watching"`, etc.) in `Agent._command`, `LABELS` for `watch_window` / `stop_watching`, and `window_watcher.stop_all(reason="panic")` in `Agent.panic()`.
+- **Dynamic Island Active-Watch Indicator (`app/src/main.ts`, `app/src/styles.css`):**
+  - Added `"watching"` `ViewState` and `watching` WebSocket message handling with a subtle pulsing sky-blue ring/dot glyph (`32px` compact pill, `prefers-reduced-motion` safe, strictly non-activating and click-through), settling cleanly behind `recording` and clearing on completion, panic, or disconnect.
+  - Added `.pill[data-state="watching"] .line-row` and `.pill[data-state="notification"] .line-row` visibility rules in `app/src/styles.css`.
+- **Unit Tests (`agent/tests/test_watcher.py`):**
+  - Added 6 unit tests covering tool registration/routing, dHash + pixel-diff helpers, `text_match` polling with mocked UIA text and zero LLM calls, `stabilize` detection with mocked changing-then-static frames and zero LLM calls, timeout announcement + cleanup, and cancellation via `Esc Esc` panic, voice `"stop watching"` fast-path, and `stop_watching` tool.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (100 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 102 total, 0 failures, 0 errors, 0 warnings).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 148ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live desktop end-to-end smoke test watching a real terminal build or render window on Windows (deterministic polling, UIA text matching, stabilization, timeout, and cancellation are verified by unit tests).
+
+### Mistakes / Unresolved Issues
+- 2 symlink security tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md` (the only remaining `Not Started` phase).

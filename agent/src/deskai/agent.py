@@ -36,10 +36,12 @@ from .tools import marks as marks_tool
 from .tools.marks import clear_marks
 from .tools.skills import expand_skill
 from .tools.system import warm_app_index
+from .tools.watcher import watcher as window_watcher
 
 log = logging.getLogger("deskai.agent")
 
 STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "shut up", "be quiet", "abort"}
+STOP_WATCH_WORDS = {"stop watching", "cancel watching", "stop the watcher", "cancel the watcher"}
 UNDO_WORDS = {"undo", "undo that", "undo it", "take that back"}
 YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|do it|go ahead|confirm|affirmative)\b", re.I)
 NO = re.compile(r"\b(no|nope|don't|do not|cancel|stop|wait)\b", re.I)
@@ -64,6 +66,7 @@ LABELS = {
     "list_memories": "Checking personal memory",
     "set_timer": "Setting timer for {label}", "schedule_task": "Scheduling {label}",
     "list_schedules": "Checking schedules", "cancel_schedule": "Cancelling {identifier}",
+    "watch_window": "Watching {window}", "stop_watching": "Stopping window watcher",
 }
 
 SCHEDULER_POLL_SECONDS = 1.0
@@ -263,6 +266,7 @@ class Agent:
         # garbage-collected mid-flight (which is how the bridge vanished before)
         browser_bridge.confirm = self.confirm
         marks_tool.on_auto_next = lambda clicked: self._soon(lambda: self._on_mark_auto_next(clicked))
+        window_watcher.on_event = self._on_watch_event
         self._bridge_task = asyncio.create_task(browser_bridge.serve())
         self._bridge_task.add_done_callback(
             lambda t: t.cancelled() or not t.exception()
@@ -394,6 +398,7 @@ class Agent:
             self.recorder.stop()
         if wf_mod.recorder.active:
             wf_mod.recorder.stop()
+        window_watcher.stop_all(reason="panic")
         if hasattr(self, "_scheduled_queue") and self._scheduled_queue:
             self._scheduled_queue.clear()
         if getattr(self, "_scheduled_runner", None) and not self._scheduled_runner.done():
@@ -687,6 +692,15 @@ class Agent:
         if getattr(self, "tts", None) is not None:
             self.tts.say(spoken)
 
+    async def _on_watch_event(self, event: dict[str, Any]) -> None:
+        title = str(event.get("title") or "Window watch").strip()
+        detail = str(event.get("detail") or "").strip()
+        spoken = str(event.get("spoken") or detail or title).strip()
+        log.info("watcher event (%s): %s", event.get("status"), detail)
+        bus.notification(title, detail, kind="watch")
+        if getattr(self, "tts", None) is not None and spoken:
+            self.tts.say(spoken)
+
     def _is_command_active(self) -> bool:
         task = getattr(self, "task", None)
         listening = getattr(self, "listening", False)
@@ -761,6 +775,13 @@ class Agent:
         if plain in STOP_WORDS:
             self.tts.say("Stopped.")
             bus.state("idle", "Stopped")
+            return
+        if plain in STOP_WATCH_WORDS:
+            count = window_watcher.stop_all(reason="voice")
+            reply = "Stopped watching." if count else "I wasn't watching any windows."
+            self.tts.say(reply)
+            bus.caption(reply, streaming=False, final=True)
+            bus.state("idle")
             return
         if plain in UNDO_WORDS:
             top_id = UNDO[-1].id if UNDO else ""

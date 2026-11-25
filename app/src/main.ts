@@ -2,7 +2,7 @@ import "@fontsource-variable/inter/opsz.css";
 import { springEasing } from "./spring";
 
 type AgentState = "idle" | "listening" | "working" | "confirm" | "speaking";
-type ViewState = AgentState | "done" | "stopped" | "recording" | "notification";
+type ViewState = AgentState | "done" | "stopped" | "recording" | "watching" | "notification";
 
 type Msg =
   | { type: "state"; state: AgentState; text: string }
@@ -14,6 +14,7 @@ type Msg =
   | { type: "marks_remove"; ids: number[] }
   | { type: "progress"; step: number; total: number; label?: string }
   | { type: "recording"; active: boolean; events?: number; status?: string }
+  | { type: "watching"; active: boolean; count?: number; label?: string; mode?: string }
   | { type: "notification"; title: string; body?: string; kind?: string };
 
 type Mark = { id?: number; x: number; y: number; w: number; h: number; label: string; note: string; tone: "point" | "problem" };
@@ -86,6 +87,7 @@ const GLYPHS: Partial<Record<ViewState, string>> = {
   stopped: DISC + '<rect x="8" y="8" width="8" height="8" rx="1.6" fill="#fff"/>',
   confirm: DISC + '<path class="mark" d="M12 7v6.2"/><circle cx="12" cy="16.6" r="1.35" fill="#fff"/>',
   recording: '<circle class="rec-ring" cx="12" cy="12" r="9"/><circle class="rec-dot" cx="12" cy="12" r="5"/>',
+  watching: '<circle class="watch-ring" cx="12" cy="12" r="9"/><circle class="watch-dot" cx="12" cy="12" r="4.2"/>',
   notification: DISC + '<path class="mark" d="M12 7.2v4.8l3.2 2"/>',
 };
 
@@ -97,6 +99,8 @@ let currentLineText = "";
 let progressText = "";
 let recordingActive = false;
 let recordingLabel = "REC";
+let watchingActive = false;
+let watchingLabel = "Watching";
 
 // Off-screen twin of .line, so the island sizes to the real rendered text.
 const ruler = document.createElement("span");
@@ -145,9 +149,11 @@ function show(next: ViewState, text = "") {
   pill.setAttribute("aria-label", text || next);
 }
 
-function showIdleOrRecording() {
+function showIdleOrStatus() {
   if (recordingActive) {
     show("recording", recordingLabel);
+  } else if (watchingActive) {
+    show("watching", watchingLabel);
   } else {
     show("idle");
   }
@@ -161,12 +167,12 @@ function onState(state: AgentState, text: string) {
     if (text === "Stopped") {
       onCaption("");
       show("stopped", "Stopped");
-      settleTimer = window.setTimeout(showIdleOrRecording, 1400);
+      settleTimer = window.setTimeout(showIdleOrStatus, 1400);
     } else if (view === "working" || view === "speaking") {
       show("done", "Done");
-      settleTimer = window.setTimeout(showIdleOrRecording, 1100);
+      settleTimer = window.setTimeout(showIdleOrStatus, 1100);
     } else {
-      showIdleOrRecording();
+      showIdleOrStatus();
     }
     return;
   }
@@ -179,12 +185,26 @@ function onRecording(active: boolean, events = 0, status = "") {
   recordingActive = active;
   recordingLabel = status || (events > 0 ? `Recording · ${events}` : "Recording");
   if (active) {
-    if (view === "idle" || view === "recording" || view === "done") {
+    if (view === "idle" || view === "recording" || view === "watching" || view === "done") {
       clearTimeout(settleTimer);
       show("recording", recordingLabel);
     }
   } else if (view === "recording") {
-    show("idle");
+    showIdleOrStatus();
+  }
+}
+
+function onWatching(active: boolean, count = 0, label = "") {
+  if (isSecondaryMonitor) return;
+  watchingActive = active;
+  watchingLabel = label || (count > 1 ? `Watching ${count} windows` : "Watching");
+  if (active) {
+    if (!recordingActive && (view === "idle" || view === "watching" || view === "done")) {
+      clearTimeout(settleTimer);
+      show("watching", watchingLabel);
+    }
+  } else if (view === "watching") {
+    showIdleOrStatus();
   }
 }
 
@@ -195,10 +215,10 @@ function onNotification(title: string, body = "") {
   const full = heading && detail ? `${heading}: ${detail}` : (detail || heading);
   if (!full) return;
   onCaption(full, false, true);
-  if (view === "idle" || view === "done" || view === "notification") {
+  if (view === "idle" || view === "done" || view === "watching" || view === "notification") {
     clearTimeout(settleTimer);
     show("notification", detail || heading);
-    settleTimer = window.setTimeout(showIdleOrRecording, 6000);
+    settleTimer = window.setTimeout(showIdleOrStatus, 6000);
   }
 }
 
@@ -405,6 +425,8 @@ function handle(msg: Msg) {
       return onProgress(msg.step, msg.total, msg.label ?? "");
     case "recording":
       return onRecording(Boolean(msg.active), msg.events ?? 0, msg.status ?? "");
+    case "watching":
+      return onWatching(Boolean(msg.active), msg.count ?? 0, msg.label ?? "");
     case "notification":
       return onNotification(msg.title ?? "", msg.body ?? "");
   }
@@ -439,6 +461,7 @@ async function connect() {
     clearProgress();
     clearMarks();
     onRecording(false);
+    onWatching(false);
     setTimeout(connect, 1500);
   };
 }

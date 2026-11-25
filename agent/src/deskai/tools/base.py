@@ -134,6 +134,11 @@ _SCHEDULE_RE = re.compile(
     r"cron|weekday|weekdays|weekend|weekends|daily|weekly|hourly|countdown)\b",
     re.I,
 )
+_WATCH_RE = re.compile(
+    r"\b(watch|watching|watcher|stop watching|notify me|tell me when|let me know when|"
+    r"wait until|wait for|finishes|finish|stabilize|stabilizes)\b",
+    re.I,
+)
 
 
 def _recent_tool_names(history: list[dict[str, Any]], turns: int = 3) -> set[str]:
@@ -194,7 +199,7 @@ def select_tools(
             groups.add("uia")
             if has_vision:
                 groups.add("vision")
-        if _LEARNING_RE.search(cmd) or _SCHEDULE_RE.search(cmd):
+        if _LEARNING_RE.search(cmd) or _SCHEDULE_RE.search(cmd) or _WATCH_RE.search(cmd):
             groups.add("learning")
         if re.search(r"\bmcp\b", cmd, re.I):
             groups.add("mcp")

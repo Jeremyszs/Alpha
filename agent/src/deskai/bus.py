@@ -30,6 +30,8 @@ Agent -> UI messages (JSON):
   {"type": "schedules", "items": [dict]}     active timers and recurring schedules for Settings -> Schedules
   {"type": "schedule_result", "ok": bool, "action": str, "message": str}
                                              result of a Settings schedule toggle/delete action
+  {"type": "watching", "active": bool, "count": int, "label": str, "mode": str}
+                                             live background window watcher indicator
 
 UI -> agent messages:
   {"type": "panic"}                          stop everything
@@ -87,6 +89,7 @@ class Bus:
         self.on_message: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self._last_state: dict[str, Any] = {"type": "state", "state": "idle", "text": ""}
         self._last_recording: dict[str, Any] = {"type": "recording", "active": False, "events": 0, "status": ""}
+        self._last_watching: dict[str, Any] = {"type": "watching", "active": False, "count": 0, "label": "", "mode": ""}
         self.loop: asyncio.AbstractEventLoop | None = None
 
     # -- outbound ---------------------------------------------------------
@@ -107,6 +110,8 @@ class Bus:
             self._last_state = msg
         elif type_ == "recording":
             self._last_recording = msg
+        elif type_ == "watching":
+            self._last_watching = msg
         if not self.clients:
             return
         data = json.dumps(msg)
@@ -134,6 +139,9 @@ class Bus:
     def notification(self, title: str, body: str = "", *, kind: str = "reminder") -> None:
         self.emit("notification", title=title, body=body, kind=kind)
 
+    def watching(self, active: bool, *, count: int = 0, label: str = "", mode: str = "") -> None:
+        self.emit("watching", active=bool(active), count=int(count), label=label, mode=mode)
+
     # -- server -----------------------------------------------------------
     def _check(self, conn: ServerConnection, request: Request) -> Response | None:
         origin = request.headers.get("Origin")
@@ -148,6 +156,8 @@ class Bus:
         await self._send(ws, json.dumps(self._last_state))
         if self._last_recording.get("active"):
             await self._send(ws, json.dumps(self._last_recording))
+        if self._last_watching.get("active"):
+            await self._send(ws, json.dumps(self._last_watching))
         try:
             async for raw in ws:
                 try:
