@@ -40,7 +40,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwMDAwMDAwMDAwMDAwMDAKUldBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
       "endpoints": [
-        "https://github.com/Jeremyszs/Deskai/releases/latest/download/latest.json"
+        "https://github.com/Jeremyszs/Alpha/releases/latest/download/latest.json"
       ]
     }
   }
