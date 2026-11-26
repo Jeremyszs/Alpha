@@ -95,15 +95,18 @@ class _Watcher:
                 self.windows[hwnd] = _rect(hwnd)
         fg = user32.GetForegroundWindow()
         self.allowed = set(self.windows) | ({fg} if fg else set())
+        self._lock = threading.Lock()
         self.stop = threading.Event()
         self.listener = None
         if start_thread:
             threading.Thread(target=self._run, name="marks-watch", daemon=True).start()
 
     def _remove(self, ids: list[int]) -> None:
-        for i in ids:
-            self.boxes.pop(i, None)
-        if self.boxes:
+        with self._lock:
+            for i in ids:
+                self.boxes.pop(i, None)
+            remaining = bool(self.boxes)
+        if remaining:
             bus.emit("marks_remove", ids=ids)
         else:
             self.close(clear=True)
@@ -111,13 +114,17 @@ class _Watcher:
     def _on_click(self, x: int, y: int, _button, pressed: bool) -> None:
         if not pressed or self.stop.is_set():
             return
-        hit = [i for i, (bx, by, bw, bh) in self.boxes.items()
-               if bx - HIT_PAD <= x <= bx + bw + HIT_PAD and by - HIT_PAD <= y <= by + bh + HIT_PAD]
+        with self._lock:
+            hit = [i for i, (bx, by, bw, bh) in self.boxes.items()
+                   if bx - HIT_PAD <= x <= bx + bw + HIT_PAD and by - HIT_PAD <= y <= by + bh + HIT_PAD]
+            clicked = [self.items[i] for i in hit if i in self.items] if hit else []
         if hit:
-            clicked = [self.items[i] for i in hit if i in self.items]
             self._remove(hit)
-            if self.auto_next and self.on_advance and not self._advanced and not self.boxes:
-                self._advanced = True
+            with self._lock:
+                should_advance = self.auto_next and self.on_advance and not self._advanced and not self.boxes
+                if should_advance:
+                    self._advanced = True
+            if should_advance:
                 _schedule_advance(clicked, self.on_advance)
         else:
             # a click on some other window counts as moving on; the poll below
@@ -133,32 +140,47 @@ class _Watcher:
 
         from pynput.mouse import Listener
 
-        self.listener = Listener(on_click=self._on_click, on_scroll=self._on_scroll)
-        self.listener.start()
-        user32 = ctypes.windll.user32
-        deadline = time.monotonic() + LIFE
-        away_since = 0.0
-        while not self.stop.wait(0.25):
-            if time.monotonic() > deadline:
-                return self.close(clear=True)
-            for hwnd, rect in self.windows.items():
-                if _rect(hwnd) != rect or user32.IsIconic(ctypes.c_void_p(hwnd)):
+        with self._lock:
+            if self.stop.is_set():
+                return
+            listener = Listener(on_click=self._on_click, on_scroll=self._on_scroll)
+            self.listener = listener
+            listener.start()
+        try:
+            user32 = ctypes.windll.user32
+            deadline = time.monotonic() + LIFE
+            away_since = 0.0
+            while not self.stop.wait(0.25):
+                if time.monotonic() > deadline:
                     return self.close(clear=True)
-            fg = user32.GetForegroundWindow()
-            # a short grace period, so a flicker through the taskbar or a tooltip is not "moved on"
-            if fg and fg not in self.allowed and not _is_shell(fg):
-                away_since = away_since or time.monotonic()
-                if time.monotonic() - away_since > 0.6:
-                    return self.close(clear=True)
-            else:
-                away_since = 0.0
+                for hwnd, rect in self.windows.items():
+                    if _rect(hwnd) != rect or user32.IsIconic(ctypes.c_void_p(hwnd)):
+                        return self.close(clear=True)
+                fg = user32.GetForegroundWindow()
+                # a short grace period, so a flicker through the taskbar or a tooltip is not "moved on"
+                if fg and fg not in self.allowed and not _is_shell(fg):
+                    away_since = away_since or time.monotonic()
+                    if time.monotonic() - away_since > 0.6:
+                        return self.close(clear=True)
+                else:
+                    away_since = 0.0
+        finally:
+            try:
+                listener.stop()
+            except Exception:  # noqa: BLE001
+                pass
 
     def close(self, clear: bool = False) -> None:
-        if self.stop.is_set():
-            return
-        self.stop.set()
-        if self.listener:
-            self.listener.stop()
+        with self._lock:
+            if self.stop.is_set():
+                return
+            self.stop.set()
+            listener = self.listener
+        if listener:
+            try:
+                listener.stop()
+            except Exception:  # noqa: BLE001
+                pass
         if clear:
             bus.emit("marks", items=[])
 
@@ -226,11 +248,14 @@ async def _vision_box(target: str) -> tuple[int, int, int, int]:
         'Reply with JSON only: {"left": int, "top": int, "right": int, "bottom": int} '
         'for a tight box around it, or {"left": null} if it is not visible.'))
     m = re.search(r"\{.*?\}", answer, re.S)
-    data = json.loads(m.group(0)) if m else {}
-    if data.get("left") is None:
+    try:
+        data = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        data = {}
+    if not isinstance(data, dict) or any(data.get(k) is None for k in ("left", "top", "right", "bottom")):
         raise LookupError("not visible on screen")
-    x1, y1 = vision.to_screen(float(data["left"]), float(data["top"]))
-    x2, y2 = vision.to_screen(float(data["right"]), float(data["bottom"]))
+    x1, y1 = vision.to_screen(float(data["left"]), float(data["top"]), geo=geo)
+    x2, y2 = vision.to_screen(float(data["right"]), float(data["bottom"]), geo=geo)
     return x1, y1, max(1, x2 - x1), max(1, y2 - y1)
 
 

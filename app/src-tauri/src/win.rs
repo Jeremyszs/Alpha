@@ -13,8 +13,8 @@ use serde::Serialize;
 use tauri::{Emitter, PhysicalPosition, PhysicalSize, WebviewWindow};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
-    POINT, RECT, WPARAM,
+    CloseHandle, GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED, HANDLE, HINSTANCE, HWND, LPARAM,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
@@ -29,7 +29,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    GetAsyncKeyState, VK_ESCAPE, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::Shell::{
@@ -140,18 +140,21 @@ pub fn list_monitors() -> Vec<MonitorBounds> {
         _rect: *mut RECT,
         data: LPARAM,
     ) -> BOOL {
-        let out = &mut *(data.0 as *mut Vec<MonitorBounds>);
-        let info = monitor_info(hmon);
-        let r = info.rcMonitor;
-        out.push(MonitorBounds {
-            left: r.left,
-            top: r.top,
-            width: r.right - r.left,
-            height: r.bottom - r.top,
-            dpi: monitor_dpi(hmon),
-            primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
-        });
-        BOOL(1)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let out = &mut *(data.0 as *mut Vec<MonitorBounds>);
+            let info = monitor_info(hmon);
+            let r = info.rcMonitor;
+            out.push(MonitorBounds {
+                left: r.left,
+                top: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+                dpi: monitor_dpi(hmon),
+                primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            });
+            BOOL(1)
+        }))
+        .unwrap_or(BOOL(0))
     }
 
     let mut monitors: Vec<MonitorBounds> = Vec::new();
@@ -236,8 +239,13 @@ pub fn make_overlay_bounds(raw: isize, b: MonitorBounds) {
 /// Using Tauri/tao's `set_ignore_cursor_events` at runtime runs tao's
 /// `WindowFlags::apply_diff`, which hides windows created with `visible: false`
 /// (since `show_bounds` shows them via raw Win32 `ShowWindow`) and overwrites
-/// `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`. Toggling `WS_EX_TRANSPARENT` directly
-/// preserves visibility, layered composition, and no-activate styles.
+/// `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`.
+///
+/// Both `WS_EX_TRANSPARENT` and `WS_EX_LAYERED` must be toggled together:
+/// `WS_EX_TRANSPARENT` requires `WS_EX_LAYERED` for top-level click-through,
+/// while leaving `WS_EX_LAYERED` set without `WS_EX_TRANSPARENT` on a
+/// DirectComposition/WebView2 window causes Windows to hit-test an empty
+/// layered bitmap and pass all clicks through.
 pub fn set_click_through(raw: isize, ignore: bool) {
     let h = hwnd(raw);
     unsafe {
@@ -315,11 +323,11 @@ fn show_bounds(raw: isize, b: MonitorBounds) {
     }
 }
 
-fn show(raw: isize) {
-    show_bounds(raw, primary_bounds());
+pub fn show_overlay(raw: isize, b: MonitorBounds) {
+    show_bounds(raw, b);
 }
 
-fn hide(raw: isize) {
+pub fn hide_overlay(raw: isize) {
     unsafe {
         let _ = ShowWindow(hwnd(raw), SW_HIDE);
     }
@@ -327,7 +335,7 @@ fn hide(raw: isize) {
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Visibility {
+pub enum Visibility {
     Normal,
     Hidden,
 }
@@ -354,7 +362,10 @@ pub fn raise_topmost(raw: isize) {
     }
 }
 
-pub fn watch_visibility(raw: isize, window: WebviewWindow) {
+pub fn watch_visibility<F>(on_change: F)
+where
+    F: Fn(Visibility) + Send + 'static,
+{
     std::thread::spawn(move || {
         let mut last = Visibility::Normal;
         loop {
@@ -363,32 +374,49 @@ pub fn watch_visibility(raw: isize, window: WebviewWindow) {
             if now == last {
                 continue;
             }
-            match (last, now) {
-                (_, Visibility::Hidden) => hide(raw),
-                (Visibility::Hidden, _) => show(raw),
-                _ => {}
-            }
             last = now;
-            let _ = window.emit("visibility", now);
+            on_change(now);
         }
     });
 }
 
 /// Put the agent (and the python it spawns) in a job that dies with us.
-pub fn kill_with_parent(child: &Child) {
+/// Returns the raw Job Object handle so the caller can close it on restart.
+pub fn kill_with_parent(child: &Child) -> Option<isize> {
     unsafe {
-        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let Ok(job) = CreateJobObjectW(None, None) else { return None };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let _ = SetInformationJobObject(
+        if SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
             &info as *const _ as *const c_void,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        let _ = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()));
-        // The job handle stays open for the life of the process on purpose.
+        )
+        .is_err()
+        {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        if AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_err() {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        Some(job.0 as isize)
     }
+}
+
+pub fn close_job_handle(raw: isize) {
+    if raw != 0 {
+        unsafe {
+            let _ = CloseHandle(HANDLE(raw as *mut c_void));
+        }
+    }
+}
+
+/// True while the Escape key is held down, read without taking keyboard focus.
+pub fn escape_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 }
 }
 
 /// Reliably bring the Spotlight command window to the foreground even when
@@ -431,9 +459,9 @@ struct ListenerShared {
 
 struct ListenerContext {
     shared: Arc<ListenerShared>,
-    active_command: Option<HotkeySpec>,
-    active_panic: Option<HotkeySpec>,
-    last_monitors: Vec<MonitorBounds>,
+    active_command: std::cell::RefCell<Option<HotkeySpec>>,
+    active_panic: std::cell::RefCell<Option<HotkeySpec>>,
+    last_monitors: std::cell::RefCell<Vec<MonitorBounds>>,
     on_display_change: Box<dyn Fn() + Send>,
     on_command_hotkey: Box<dyn Fn() + Send>,
     on_panic_hotkey: Box<dyn Fn() + Send>,
@@ -525,9 +553,9 @@ fn unregister_slot(h: HWND, id: i32) {
     }
 }
 
-fn apply_hotkeys_on_thread(h: HWND, ctx: &mut ListenerContext, req: HotkeyApplyRequest) {
-    let prev_command = ctx.active_command.clone();
-    let prev_panic = ctx.active_panic.clone();
+fn apply_hotkeys_on_thread(h: HWND, ctx: &ListenerContext, req: HotkeyApplyRequest) {
+    let prev_command = ctx.active_command.borrow().clone();
+    let prev_panic = ctx.active_panic.borrow().clone();
 
     if prev_command.is_some() {
         unregister_slot(h, HOTKEY_ID_COMMAND);
@@ -593,24 +621,49 @@ fn apply_hotkeys_on_thread(h: HWND, ctx: &mut ListenerContext, req: HotkeyApplyR
         if new_panic.is_some() {
             unregister_slot(h, HOTKEY_ID_PANIC);
         }
-        ctx.active_command = None;
-        ctx.active_panic = None;
+        *ctx.active_command.borrow_mut() = None;
+        *ctx.active_panic.borrow_mut() = None;
         if let Some(prev) = prev_command {
             if register_slot(h, HOTKEY_ID_COMMAND, "Spotlight", &prev).is_ok() {
-                ctx.active_command = Some(prev);
+                *ctx.active_command.borrow_mut() = Some(prev);
             }
         }
         if let Some(prev) = prev_panic {
             if register_slot(h, HOTKEY_ID_PANIC, "Panic", &prev).is_ok() {
-                ctx.active_panic = Some(prev);
+                *ctx.active_panic.borrow_mut() = Some(prev);
             }
+        }
+        let restored_status = HotkeyStatus {
+            command: HotkeySlotStatus {
+                configured: ctx
+                    .active_command
+                    .borrow()
+                    .as_ref()
+                    .map(|s| s.canonical.clone())
+                    .unwrap_or_default(),
+                active: ctx.active_command.borrow().is_some(),
+                error: None,
+            },
+            panic: HotkeySlotStatus {
+                configured: ctx
+                    .active_panic
+                    .borrow()
+                    .as_ref()
+                    .map(|s| s.canonical.clone())
+                    .unwrap_or_default(),
+                active: ctx.active_panic.borrow().is_some(),
+                error: None,
+            },
+        };
+        if let Ok(mut guard) = ctx.shared.status.lock() {
+            *guard = restored_status;
         }
         let _ = req.reply.send(Err(errors.join(" ")));
         return;
     }
 
-    ctx.active_command = new_command;
-    ctx.active_panic = new_panic;
+    *ctx.active_command.borrow_mut() = new_command;
+    *ctx.active_panic.borrow_mut() = new_panic;
     let status = HotkeyStatus {
         command: cmd_status,
         panic: panic_status,
@@ -630,60 +683,67 @@ unsafe extern "system" fn listener_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut ListenerContext;
-    if !ptr.is_null() {
-        let ctx = &mut *ptr;
-        match msg {
-            WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                let _ = SetTimer(Some(h), TIMER_DISPLAY_DEBOUNCE, 180, None);
-                return LRESULT(0);
-            }
-            WM_SETTINGCHANGE => {
-                if wparam.0 == 0 || wparam.0 == SPI_SETWORKAREA.0 as usize {
+    let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *const ListenerContext;
+        if !ptr.is_null() {
+            let ctx = &*ptr;
+            match msg {
+                WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                    let _ = SetTimer(Some(h), TIMER_DISPLAY_DEBOUNCE, 180, None);
+                    return Some(LRESULT(0));
+                }
+                WM_SETTINGCHANGE
+                    if wparam.0 == 0 || wparam.0 == SPI_SETWORKAREA.0 as usize =>
+                {
                     let _ = SetTimer(Some(h), TIMER_DISPLAY_DEBOUNCE, 180, None);
                 }
-            }
-            WM_DEVICECHANGE => {
-                if wparam.0 == DBT_DEVNODES_CHANGED {
+                WM_DEVICECHANGE if wparam.0 == DBT_DEVNODES_CHANGED => {
                     let _ = SetTimer(Some(h), TIMER_DISPLAY_DEBOUNCE, 250, None);
                 }
-            }
-            WM_TIMER => {
-                if wparam.0 == TIMER_DISPLAY_DEBOUNCE {
-                    let _ = KillTimer(Some(h), TIMER_DISPLAY_DEBOUNCE);
-                    ctx.last_monitors = list_monitors();
-                    (ctx.on_display_change)();
-                    return LRESULT(0);
-                }
-                if wparam.0 == TIMER_DRIFT_GUARD {
-                    let now = list_monitors();
-                    if now != ctx.last_monitors {
-                        ctx.last_monitors = now;
+                WM_TIMER => {
+                    if wparam.0 == TIMER_DISPLAY_DEBOUNCE {
+                        let _ = KillTimer(Some(h), TIMER_DISPLAY_DEBOUNCE);
+                        *ctx.last_monitors.borrow_mut() = list_monitors();
                         (ctx.on_display_change)();
+                        return Some(LRESULT(0));
                     }
-                    return LRESULT(0);
+                    if wparam.0 == TIMER_DRIFT_GUARD {
+                        let now = list_monitors();
+                        let changed = *ctx.last_monitors.borrow() != now;
+                        if changed {
+                            *ctx.last_monitors.borrow_mut() = now;
+                            (ctx.on_display_change)();
+                        }
+                        return Some(LRESULT(0));
+                    }
                 }
+                WM_HOTKEY => {
+                    let id = wparam.0 as i32;
+                    if id == HOTKEY_ID_COMMAND {
+                        (ctx.on_command_hotkey)();
+                        return Some(LRESULT(0));
+                    }
+                    if id == HOTKEY_ID_PANIC {
+                        (ctx.on_panic_hotkey)();
+                        return Some(LRESULT(0));
+                    }
+                }
+                WM_APP_APPLY_HOTKEYS => {
+                    let req = ctx.shared.pending.lock().ok().and_then(|mut s| s.take());
+                    if let Some(req) = req {
+                        apply_hotkeys_on_thread(h, ctx, req);
+                    }
+                    return Some(LRESULT(0));
+                }
+                _ => {}
             }
-            WM_HOTKEY => {
-                let id = wparam.0 as i32;
-                if id == HOTKEY_ID_COMMAND {
-                    (ctx.on_command_hotkey)();
-                    return LRESULT(0);
-                }
-                if id == HOTKEY_ID_PANIC {
-                    (ctx.on_panic_hotkey)();
-                    return LRESULT(0);
-                }
-            }
-            WM_APP_APPLY_HOTKEYS => {
-                let req = ctx.shared.pending.lock().ok().and_then(|mut s| s.take());
-                if let Some(req) = req {
-                    apply_hotkeys_on_thread(h, ctx, req);
-                }
-                return LRESULT(0);
-            }
-            _ => {}
         }
+        None
+    }))
+    .ok()
+    .flatten();
+    if let Some(res) = handled {
+        return res;
     }
     DefWindowProcW(h, msg, wparam, lparam)
 }
@@ -743,9 +803,9 @@ where
 
         let ctx = Box::new(ListenerContext {
             shared: shared_thread,
-            active_command: None,
-            active_panic: None,
-            last_monitors: list_monitors(),
+            active_command: std::cell::RefCell::new(None),
+            active_panic: std::cell::RefCell::new(None),
+            last_monitors: std::cell::RefCell::new(list_monitors()),
             on_display_change: Box::new(on_display_change),
             on_command_hotkey: Box::new(on_command_hotkey),
             on_panic_hotkey: Box::new(on_panic_hotkey),
@@ -759,7 +819,7 @@ where
         let _ = ready_tx.send(h.0 as isize);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

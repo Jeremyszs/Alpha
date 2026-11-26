@@ -43,6 +43,8 @@ def set_volume(level: float | None = None, change: float | None = None) -> str:
 @tool("mute", "Mute, unmute, or toggle the speakers.",
       {"state": S("on|off|toggle", enum=["on", "off", "toggle"])}, ["state"], com_thread=True, group="system_controls")
 def mute(state: str) -> str:
+    if state not in ("on", "off", "toggle"):
+        raise ValueError("state must be 'on', 'off', or 'toggle'.")
     ep = _endpoint()
     on = not ep.GetMute() if state == "toggle" else state == "on"
     ep.SetMute(1 if on else 0, None)
@@ -82,10 +84,17 @@ def set_brightness(level: float | None = None, change: float | None = None) -> s
       {"action": S("play_pause|next|previous|stop", enum=["play_pause", "next", "previous", "stop"])},
       ["action"], group="system_controls")
 def media(action: str) -> str:
-    from pynput.keyboard import Key
+    from pynput.keyboard import Key, KeyCode
     from .desktop import kb
-    key = {"play_pause": Key.media_play_pause, "next": Key.media_next,
-           "previous": Key.media_previous, "stop": Key.media_play_pause}[action]
+    key_map = {
+        "play_pause": Key.media_play_pause,
+        "next": Key.media_next,
+        "previous": Key.media_previous,
+        "stop": KeyCode.from_vk(0xB2),  # VK_MEDIA_STOP
+    }
+    if action not in key_map:
+        raise ValueError(f"Unknown media action: {action}")
+    key = key_map[action]
     kb.press(key)
     kb.release(key)
     return f"Sent {action.replace('_', '/')}."
@@ -99,10 +108,18 @@ PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 @tool("set_dark_mode", "Switch Windows between dark and light mode.",
       {"mode": S("dark|light|toggle", enum=["dark", "light", "toggle"])}, ["mode"], group="system_controls")
 def set_dark_mode(mode: str) -> str:
+    if mode not in ("dark", "light", "toggle"):
+        raise ValueError("mode must be 'dark', 'light', or 'toggle'.")
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE, 0,
                         winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
-        light_now = winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 1
-        light = (not light_now) if mode == "toggle" else mode == "light"
+        if mode == "toggle":
+            try:
+                light_now = winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 1
+            except FileNotFoundError:
+                light_now = True
+            light = not light_now
+        else:
+            light = mode == "light"
         for name in ("AppsUseLightTheme", "SystemUsesLightTheme"):
             winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, 1 if light else 0)
     # tell open windows to repaint with the new theme
@@ -160,7 +177,8 @@ def system_status() -> str:
 
 @tool("lock_screen", "Lock the PC (the user signs back in to continue).", group="system_controls")
 def lock_screen() -> str:
-    ctypes.windll.user32.LockWorkStation()
+    if not ctypes.windll.user32.LockWorkStation():
+        raise RuntimeError("Windows refused to lock the workstation.")
     return "Locked."
 
 
@@ -172,7 +190,8 @@ def lock_screen() -> str:
       group="system_controls")
 def power(action: str) -> str:
     if action == "sleep":
-        ctypes.windll.powrprof.SetSuspendState(0, 0, 0)
+        if not ctypes.windll.powrprof.SetSuspendState(0, 0, 0):
+            raise RuntimeError("Windows refused to enter sleep mode.")
     else:
         flag = {"restart": "/r", "shutdown": "/s", "sign_out": "/l"}[action]
         args = ["shutdown", flag] + ([] if action == "sign_out" else ["/t", "5"])

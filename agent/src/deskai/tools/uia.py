@@ -77,21 +77,24 @@ def foreground_controls(max_items: int = 60, timeout: float = 4.0) -> list[dict[
       "items. Use when there is no keyboard shortcut. Then act with ui_act.",
       {"window": S("Title or app"), "filter": S("Only controls whose name contains this")},
       ["window"], rung=3, com_thread=True, group="uia")
-def ui_inspect(window: str, filter: str = "") -> str:
+def ui_inspect(window: str, filter: str = "") -> Result:
     hwnd = find_window(window)
     win = _desktop().window(handle=hwnd)
     _cache.clear()
     lines: list[str] = []
     f = filter.lower()
     for el in win.descendants():
-        info = el.element_info
-        ctype = info.control_type or ""
-        name = (info.name or "").strip()
-        if ctype not in INTERESTING or (not name and ctype not in {"Edit", "Document", "ComboBox"}):
-            continue
-        if f and f not in name.lower():
-            continue
-        if not el.is_visible():
+        try:
+            info = el.element_info
+            ctype = info.control_type or ""
+            name = (info.name or "").strip()
+            if ctype not in INTERESTING or (not name and ctype not in {"Edit", "Document", "ComboBox"}):
+                continue
+            if f and f not in name.lower():
+                continue
+            if not el.is_visible():
+                continue
+        except Exception:  # noqa: BLE001
             continue
         idx = len(_cache) + 1
         _cache[idx] = el
@@ -105,7 +108,7 @@ def ui_inspect(window: str, filter: str = "") -> str:
         if idx >= 120:
             lines.append("... (truncated; use filter)")
             break
-    return f"{win.window_text()}\n" + ("\n".join(lines) or "No named controls found; try vision.")
+    return Result(f"{win.window_text()}\n" + ("\n".join(lines) or "No named controls found; try vision."), untrusted=True)
 
 
 @tool("ui_act", "Operate a control listed by ui_inspect: click, double_click, set_text, "
@@ -131,8 +134,10 @@ def ui_act(id: int, action: str, text: str = "") -> Result:
         try:
             el.set_edit_text(text)
         except Exception:  # noqa: BLE001
+            from .desktop import kb
             el.click_input()
-            el.type_keys("^a{BACKSPACE}" + text, with_spaces=True, with_newlines=True)
+            el.type_keys("^a{BACKSPACE}")
+            kb.type(text)
     elif action == "toggle":
         el.toggle()
     elif action == "select":
@@ -141,6 +146,8 @@ def ui_act(id: int, action: str, text: str = "") -> Result:
         el.expand()
     elif action == "focus":
         el.set_focus()
+    else:
+        raise ValueError(f"Unknown action: {action}")
 
     time.sleep(0.1)
     details: list[str] = []

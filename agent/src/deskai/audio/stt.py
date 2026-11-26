@@ -98,20 +98,24 @@ class Transcriber:
     def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
         if audio.size < 16_000 * 0.25:
             return ""
-        if settings.cloud_stt and self._cloud_failures < 3:
+        with self._lock:
+            try_cloud = settings.cloud_stt and self._cloud_failures < 3
+        if try_cloud:
             try:
                 text = self._transcribe_cloud(audio, prompt)
-                self._cloud_failures = 0
+                with self._lock:
+                    self._cloud_failures = 0
                 return collapse_loops(text)
             except Exception as exc:  # noqa: BLE001 - fall back to local Whisper
-                self._cloud_failures += 1
+                with self._lock:
+                    self._cloud_failures += 1
                 log.warning("cloud transcription failed (%s); using local Whisper", exc)
         return self._transcribe_local(audio, prompt)
 
     def _transcribe_local(self, audio: np.ndarray, prompt: str) -> str:
-        if self._model is None:
-            self.load()
         with self._lock:
+            if self._model is None:
+                self.load()
             segments, _ = self._model.transcribe(
                 audio,
                 language=settings.stt_language or None,
@@ -125,12 +129,15 @@ class Transcriber:
 
     def _transcribe_cloud(self, audio: np.ndarray, prompt: str) -> str:
         """OpenAI-compatible /audio/transcriptions (Whisper, gpt-4o-transcribe, Groq, ...)."""
-        if self._cloud is None:
-            from openai import OpenAI
-            self._cloud = OpenAI(base_url=settings.stt_base_url, api_key=settings.stt_api_key or "none",
-                                 timeout=15, max_retries=0)
-            if not self.vocab:
-                self.vocab = vocabulary()
+        with self._lock:
+            if self._cloud is None:
+                from openai import OpenAI
+                self._cloud = OpenAI(base_url=settings.stt_base_url, api_key=settings.stt_api_key or "none",
+                                     timeout=15, max_retries=0)
+                if not self.vocab:
+                    self.vocab = vocabulary()
+            cloud = self._cloud
+            vocab = self.vocab
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
@@ -140,7 +147,7 @@ class Transcriber:
         kwargs = {"model": settings.stt_cloud_model, "file": ("speech.wav", buf.getvalue(), "audio/wav")}
         if settings.stt_language:
             kwargs["language"] = settings.stt_language
-        if prompt or self.vocab:
-            kwargs["prompt"] = (prompt or self.vocab)[:800]
-        result = self._cloud.audio.transcriptions.create(**kwargs)
+        if prompt or vocab:
+            kwargs["prompt"] = (prompt or vocab)[:800]
+        result = cloud.audio.transcriptions.create(**kwargs)
         return (getattr(result, "text", None) or str(result)).strip()

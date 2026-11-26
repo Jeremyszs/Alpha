@@ -43,6 +43,19 @@ def set_timer_tool(
     return f"Timer set: '{entry['label']}' ({entry['schedule_text']}, id: {entry['id']})."
 
 
+def _schedule_task_q(args: dict[str, Any]) -> str | None:
+    kind = str(args.get("kind") or "").strip().lower()
+    if str(args.get("workflow") or "").strip():
+        kind = "workflow"
+    elif not kind:
+        kind = "command" if str(args.get("command") or "").strip() else "reminder"
+    if kind in ("command", "workflow"):
+        label = str(args.get("label") or args.get("workflow") or args.get("command") or "task").strip()
+        when = str(args.get("schedule") or "").strip()
+        return f"Schedule {kind} '{label}' ({when})?"
+    return None
+
+
 @tool(
     "schedule_task",
     "Schedule a one-shot or recurring reminder, saved workflow, or command "
@@ -55,10 +68,11 @@ def set_timer_tool(
         ),
         "kind": S("Type of scheduled action: workflow, command, or reminder", enum=list(sched.VALID_KINDS)),
         "workflow": S("Name or slug of a saved workflow to run (when kind='workflow')"),
-        "command": S("Natural-language command for Deskai to execute (when kind='command')"),
+        "command": S("Natural-language command for Alpha to execute (when kind='command')"),
         "message": S("Spoken reminder text (when kind='reminder')"),
     },
     ["label", "schedule"],
+    risk=_schedule_task_q,
     group="learning",
 )
 def schedule_task_tool(

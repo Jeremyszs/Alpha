@@ -97,6 +97,18 @@ async def stop_workflow_recording(hint: str = "") -> Result:
     )
 
 
+def _save_workflow_q(args: dict[str, Any]) -> str | None:
+    name = str(args.get("name") or "").strip() or "this workflow"
+    old_name = str(args.get("old_name") or "").strip()
+    if old_name:
+        return f"Rename and update workflow '{old_name}' to '{name}'?"
+    try:
+        wf.get_workflow(name)
+        return f"Overwrite existing workflow '{name}'?"
+    except FileNotFoundError:
+        return f"Save new workflow '{name}'?"
+
+
 @tool(
     "save_workflow",
     "Create or update an adaptive workflow JSON at ~/.deskai/workflows/<slug>.json. "
@@ -110,6 +122,7 @@ async def stop_workflow_recording(hint: str = "") -> Result:
         "old_name": S("Optional previous workflow name or slug when renaming an existing workflow"),
     },
     ["name", "description", "steps"],
+    risk=_save_workflow_q,
     group="learning",
 )
 def save_workflow_tool(

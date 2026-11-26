@@ -1,4 +1,17 @@
 import {
+  AudioLines,
+  Bell,
+  Check,
+  CircleAlert,
+  CircleDot,
+  Eye,
+  iconSvg,
+  Mic,
+  Settings,
+  Square,
+  TriangleAlert,
+} from "./icons";
+import {
   LIQUID_CLOSE,
   LIQUID_OPEN,
   SNAPPY,
@@ -8,14 +21,23 @@ import {
   TUCK,
   WOBBLY,
 } from "./spring";
+import { applyTheme, deriveTheme } from "./color";
+import { type IntroHandle, playIntro } from "./intro";
+import { createMascot, type MascotController } from "./mascot";
 import { DEFAULT_PREFS, initUiPrefs, type UiPrefs } from "./ui-prefs";
 
 type AgentState = "idle" | "listening" | "working" | "confirm" | "speaking";
 type ViewState = AgentState | "done" | "stopped" | "recording" | "watching" | "notification";
 type Edge = "left" | "right" | "top" | "bottom";
 
+type Decision = "yes" | "no" | "always";
+type ShelfItem = { type: "shelf_item"; id: string; title: string; body: string; kind: string; undo_id?: string };
+
 type Msg =
   | { type: "state"; state: AgentState; text: string }
+  | { type: "confirm"; id?: string; question: string; always_target?: string }
+  | ShelfItem
+  | { type: "undo_result"; id: string; ok: boolean; message: string }
   | { type: "level"; value: number }
   | { type: "caption"; text: string; streaming?: boolean; final?: boolean }
   | { type: "ghost"; x: number; y: number }
@@ -23,9 +45,11 @@ type Msg =
   | { type: "marks"; items: Mark[] }
   | { type: "marks_remove"; ids: number[] }
   | { type: "progress"; step: number; total: number; label?: string }
+  | { type: "queue"; count: number; items?: { id: string; text: string }[] }
   | { type: "recording"; active: boolean; events?: number; status?: string }
   | { type: "watching"; active: boolean; count?: number; label?: string; mode?: string }
-  | { type: "notification"; title: string; body?: string; kind?: string };
+  | { type: "notification"; title: string; body?: string; kind?: string }
+  | { type: "profiles"; active: string; active_name?: string; items?: { id: string; name: string }[] };
 
 type Mark = { id?: number; x: number; y: number; w: number; h: number; label: string; note: string; tone: "point" | "problem" };
 type MonitorBounds = { left: number; top: number; width: number; height: number; dpi?: number; primary: boolean };
@@ -36,9 +60,18 @@ const dockStage = $<HTMLDivElement>("dock-stage");
 const dockEdge = $<SVGPathElement>("dock-edge");
 const panelCard = $<HTMLDivElement>("panel-card");
 const panel = $<HTMLDivElement>("panel");
+const confirmActions = $<HTMLDivElement>("confirm-actions");
+const confirmTarget = $<HTMLParagraphElement>("confirm-target");
+const confirmButtons = [...confirmActions.querySelectorAll("button")];
+const shelf = $<HTMLElement>("shelf");
+const pMascot = $<HTMLCanvasElement>("p-mascot");
+const pMode = $<HTMLSpanElement>("p-mode");
 const pState = $<HTMLSpanElement>("p-state");
 const line = $<HTMLParagraphElement>("line");
 const progressEl = $<HTMLParagraphElement>("progress");
+const queueRow = $<HTMLDivElement>("queue-row");
+const queuePill = $<HTMLSpanElement>("queue-pill");
+const queueClear = $<HTMLButtonElement>("queue-clear");
 const wave = $<HTMLCanvasElement>("wave");
 const seatMain = $<HTMLButtonElement>("seat-main");
 const seatStop = $<HTMLButtonElement>("seat-stop");
@@ -49,6 +82,26 @@ const hookHit = $<SVGPathElement>("hook-hit");
 const glow = $<HTMLDivElement>("glow");
 const ghost = $<SVGSVGElement>("ghost");
 const marks = $<HTMLDivElement>("marks");
+
+// Hidden from the very first frame: the launch animation reveals the dock when the drop lands,
+// and revealDock() shows it straight away whenever the animation will not play.
+dock.style.opacity = "0";
+dock.inert = true;
+
+function revealDock() {
+  if (intro) return;
+  dock.style.opacity = "";
+  dock.inert = false;
+}
+
+const mascot: MascotController = createMascot(pMascot, {
+  size: 42,
+  shape: DEFAULT_PREFS.mascotShape,
+  color: DEFAULT_PREFS.mascotColor,
+  mood: "idle",
+  interactive: false,
+});
+mascot.setPaused(true);
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -229,14 +282,17 @@ function buildHandlePath(center: number, stretch: number, depth = DOCK_WIDTH, ba
   return `M ${pt(HANDLE_START)} C ${pt(HANDLE_C1)} ${pt(HANDLE_C2)} ${pt(HANDLE_END)}`;
 }
 
-const MIC = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
-const BARS = '<svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>';
-const CHECK = '<svg viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9"/></svg>';
-const STOP = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>';
-const ALERT = '<svg viewBox="0 0 24 24"><path d="M12 6.5v7.5"/><circle cx="12" cy="17.6" r="1.2" fill="currentColor" stroke="none"/></svg>';
-const CLOCK = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4.5l3 1.8"/></svg>';
-const REC = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/></svg>';
-const WATCH = '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const MIC = iconSvg(Mic);
+const BARS = iconSvg(AudioLines);
+const CHECK = iconSvg(Check);
+const STOP = iconSvg(Square, { class: "icon-stop" });
+const ALERT = iconSvg(CircleAlert);
+const CLOCK = iconSvg(Bell);
+const REC = iconSvg(CircleDot);
+const WATCH = iconSvg(Eye);
+const SETTINGS = iconSvg(Settings);
+seatStop.innerHTML = STOP;
+seatSettings.innerHTML = SETTINGS;
 const SEAT_GLYPH: Record<ViewState, string> = {
   idle: MIC,
   listening: MIC,
@@ -345,6 +401,8 @@ function render() {
   panel.style.visibility = contentOp > 0.01 ? "visible" : "hidden";
   panel.style.transformOrigin = origin;
   panel.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`;
+  panel.inert = !panelOpen || contentOp <= 0.01;
+  renderShelf();
 }
 
 // ---------------------------------------------------------------- animation loop
@@ -386,12 +444,23 @@ function tick(now: number) {
   render();
   const moving = dragging || Boolean(pending) || anySpringMoving;
   reportRegions(!moving);
+  if (!moving) armIdle();
   raf = moving ? requestAnimationFrame(tick) : 0;
 }
 
 function moveTo(next: Edge, v: number) {
   if (next === edge && !pending) {
     S.pv.to(clamp(v, margin(), span() - margin()), WOBBLY);
+    wake();
+    return;
+  }
+  if (reduce) {
+    edge = next;
+    S.pv.jump(clamp(v, margin(), span() - margin()));
+    S.peek.jump(0);
+    untuck();
+    measurePanel();
+    saveDock();
     wake();
     return;
   }
@@ -423,6 +492,8 @@ function rectCss(el: Element): [number, number, number, number] | null {
   return r.width > 0 && r.height > 0 ? [r.left, r.top, r.right, r.bottom] : null;
 }
 
+let overlayHidden = false;
+
 function reportRegions(force = false) {
   if (!inTauri || !tauriInvoke) return;
   const now = performance.now();
@@ -432,7 +503,7 @@ function reportRegions(force = false) {
     [Math.floor(q[0] / sx - grow), Math.floor(q[1] / sy - grow), Math.ceil(q[2] / sx + grow), Math.ceil(q[3] / sy + grow)] as [number, number, number, number];
   const hit: number[][] = [];
   const near: number[][] = [];
-  if (dockHere) {
+  if (dockHere && !overlayHidden) {
     const add = (el: Element, grow = 0) => {
       const q = rectCss(el);
       if (q) hit.push(phys(q, grow));
@@ -441,17 +512,19 @@ function reportRegions(force = false) {
     if (!tucking) {
       add(dockEdge, 10);
       add(hookHit, 28);
-      if (S.open.v > 0.3) add(panelCard, 6);
     } else {
       add(dockEdge, 8);
     }
+    if (panelOpen && !panel.inert && view === "confirm" && !confirmActions.hidden) add(panel);
+    else if (panelOpen && !panel.inert && !queueRow.hidden) add(queueRow, 4);
+    if (!shelf.hidden) for (const card of shelf.children) add(card);
     const c = S.pv.v;
     const reach = tucking ? STRIP_FEEL + 20 : 100;
     const [x0, y0] = xy(-BEYOND, c - BAND / 2 - 40);
     const [x1, y1] = xy(DOCK_WIDTH + reach, c + BAND / 2 + 80);
     near.push(phys([Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]));
   }
-  const regions = { hit, near, capture: dragging && dockHere };
+  const regions = { hit, near, capture: (dragging && dockHere) || Boolean(intro) };
   const payload = JSON.stringify(regions);
   if (!force && payload === lastRegions) return;
   lastRegions = payload;
@@ -478,13 +551,13 @@ hookHit.addEventListener("pointerdown", (ev) => {
   }
   dragging = true;
   tucked = false;
-  clearTimeout(idleTimer);
+  clearIdle();
   S.tuck.to(0, TUCK);
   lastP = alongOf(edge, ev.clientX, ev.clientY);
   lastT = performance.now();
   vAlong = 0;
   grab = lastP - S.pv.v;
-  reportRegions(true);
+  refreshShelf();
   wake();
 });
 
@@ -548,7 +621,7 @@ let pointerOverDock = false;
 
 dockStage.addEventListener("pointerenter", () => {
   pointerOverDock = true;
-  clearTimeout(idleTimer);
+  clearIdle();
 });
 dockStage.addEventListener("pointerleave", () => {
   pointerOverDock = false;
@@ -580,15 +653,25 @@ function stripDistance(): number {
 }
 
 function isHoveringDock(): boolean {
-  return pointerOverDock || dockDistance() < 48;
+  return pointerOverDock || dockDistance() < 48 || [...shelfCards.values()].some((card) => card.hovered);
+}
+
+function clearIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = 0;
+}
+
+function canTuck() {
+  return prefs.autohide && dockHere && !overlayHidden && !intro && !panelOpen && !dragging && !pending && !tucked &&
+    (!wantsPanel() || dismissed) && view !== "done" && view !== "stopped" && !isHoveringDock();
 }
 
 function armIdle() {
-  clearTimeout(idleTimer);
-  if (!prefs.autohide || !dockHere || panelOpen || dragging || tucked || wantsPanel() || view === "done" || view === "stopped") return;
-  if (isHoveringDock()) return;
+  if (!canTuck()) return clearIdle();
+  if (idleTimer) return;
   idleTimer = window.setTimeout(() => {
-    if (!prefs.autohide || panelOpen || dragging || wantsPanel() || isHoveringDock()) return;
+    idleTimer = 0;
+    if (!canTuck()) return;
     tucked = true;
     idleDelay = 650;
     S.tuck.to(1, TUCK);
@@ -607,12 +690,26 @@ function untuck() {
   tuckNear = 0;
   reportRegions(true);
   wake();
-  clearTimeout(idleTimer);
+  clearIdle();
   armIdle();
 }
 
 function onCursor(x: number, y: number) {
-  cursor = x < 0 ? null : { x, y };
+  cursor = x < 0 || y < 0 ? null : { x, y };
+  if (panelOpen && cursor) {
+    const { sx, sy } = scaleXY();
+    mascot.setPointer(cursor.x * sx, cursor.y * sy);
+  } else {
+    mascot.setPointer(null, null);
+  }
+  if (inTauri) {
+    const { sx, sy } = scaleXY();
+    for (const [id, card] of shelfCards) {
+      const rect = shelf.hidden || !cursor ? null : rectCss(card.el);
+      card.hovered = Boolean(rect && x * sx >= rect[0] && x * sx < rect[2] && y * sy >= rect[1] && y * sy < rect[3]);
+      syncShelfTimer(id, card);
+    }
+  }
   if (tucked) {
     const d = stripDistance();
     const next = clamp((STRIP_FEEL - d) / (STRIP_FEEL - STRIP_REVEAL), 0, 1);
@@ -623,10 +720,153 @@ function onCursor(x: number, y: number) {
     }
     if (d <= STRIP_REVEAL) untuck();
   } else if (isHoveringDock()) {
-    clearTimeout(idleTimer);
+    clearIdle();
   } else {
     armIdle();
   }
+}
+
+// ---------------------------------------------------------------- background results
+
+const SHELF_LIFE = 8000;
+type ShelfCard = {
+  el: HTMLElement;
+  body: HTMLElement;
+  undo: HTMLButtonElement | null;
+  undoId?: string;
+  pending: boolean;
+  hovered: boolean;
+  remaining: number;
+  expires: number;
+  timer: number;
+};
+const shelfCards = new Map<string, ShelfCard>();
+
+function syncShelfTimer(id: string, card: ShelfCard) {
+  if (shelf.hidden || card.hovered || card.pending) {
+    if (card.timer) {
+      clearTimeout(card.timer);
+      card.timer = 0;
+      card.remaining = Math.max(0, card.expires - performance.now());
+    }
+  } else if (!card.timer) {
+    card.expires = performance.now() + card.remaining;
+    card.timer = window.setTimeout(() => removeShelfCard(id), card.remaining);
+  }
+}
+
+function renderShelf() {
+  const count = shelfCards.size;
+  const freeW = W - (vert(edge) ? DOCK_WIDTH + PANEL_GAP : 0) - 24;
+  const freeH = H - (vert(edge) ? 0 : DOCK_WIDTH + PANEL_GAP) - 24;
+  const heightLimit = (freeH - 6 * (count - 1)) / count;
+  const hidden = !dockHere || overlayHidden || panelOpen || S.open.v > 0.015 || dragging || Boolean(pending) ||
+    !count || freeW < 120 || heightLimit < 46;
+  const visibilityChanged = shelf.hidden !== hidden;
+  shelf.hidden = hidden;
+  if (!hidden) {
+    const width = Math.min(panelW, freeW);
+    shelf.dataset.edge = edge;
+    shelf.style.width = `${width}px`;
+    shelf.style.setProperty("--shelf-card-limit", `${heightLimit}px`);
+    const height = shelf.offsetHeight;
+    const c = S.pv.v;
+    const gap = DOCK_WIDTH + PANEL_GAP;
+    const x = edge === "left" ? gap : edge === "right" ? W - gap - width : clamp(c - width / 2, 12, W - width - 12);
+    const y = edge === "top" ? gap : edge === "bottom" ? H - gap - height : clamp(c - height / 2, 12, H - height - 12);
+    shelf.style.left = `${x}px`;
+    shelf.style.top = `${y}px`;
+  }
+  for (const [id, card] of shelfCards) {
+    if (hidden) card.hovered = false;
+    syncShelfTimer(id, card);
+  }
+  if (visibilityChanged) reportRegions(true);
+}
+
+function refreshShelf() {
+  renderShelf();
+  reportRegions(true);
+  armIdle();
+}
+
+function removeShelfCard(id: string) {
+  const card = shelfCards.get(id);
+  if (!card) return;
+  clearTimeout(card.timer);
+  card.el.remove();
+  shelfCards.delete(id);
+  refreshShelf();
+}
+
+function onShelfItem({ id, title, body, kind, undo_id }: ShelfItem) {
+  if (typeof id !== "string" || !id || typeof title !== "string" || !title.trim() || shelfCards.has(id)) return;
+  const el = document.createElement("article");
+  el.className = "shelf-card";
+  el.dataset.kind = typeof kind === "string" ? kind : "";
+  const summary = document.createElement("button");
+  summary.className = "shelf-summary";
+  summary.type = "button";
+  summary.tabIndex = -1;
+  summary.title = "Dismiss result";
+  const heading = document.createElement("span");
+  heading.textContent = title;
+  const detail = document.createElement("span");
+  detail.className = "shelf-body";
+  detail.textContent = typeof body === "string" ? body : "";
+  summary.append(heading, detail);
+  summary.addEventListener("click", () => removeShelfCard(id));
+  el.append(summary);
+  const card: ShelfCard = { el, body: detail, undo: null, pending: false, hovered: false, remaining: SHELF_LIFE, expires: 0, timer: 0 };
+  const hover = (hovered: boolean) => {
+    card.hovered = hovered && !shelf.hidden;
+    syncShelfTimer(id, card);
+    armIdle();
+  };
+  el.addEventListener("pointerenter", () => hover(true));
+  el.addEventListener("pointerleave", () => hover(false));
+  if (typeof undo_id === "string" && undo_id.trim()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.tabIndex = -1;
+    button.className = "dock-action";
+    button.textContent = "Undo";
+    button.addEventListener("click", () => {
+      if (shelf.hidden || card.pending || !sendDock({ type: "undo", id: undo_id })) return;
+      for (const [key, other] of shelfCards) {
+        if (other.undoId !== undo_id || !other.undo) continue;
+        other.pending = true;
+        other.undo.disabled = true;
+        other.undo.textContent = "Undoing…";
+        syncShelfTimer(key, other);
+      }
+    });
+    card.undo = button;
+    card.undoId = undo_id;
+    el.append(button);
+  }
+  if (shelfCards.size === 3) {
+    const oldest = [...shelfCards].find(([, old]) => !old.hovered && !old.pending)?.[0] ?? shelfCards.keys().next().value!;
+    removeShelfCard(oldest);
+  }
+  shelfCards.set(id, card);
+  shelf.append(el);
+  refreshShelf();
+}
+
+function onUndoResult(id: string, ok: boolean, message: string) {
+  for (const [key, card] of shelfCards) {
+    if (!card.undo || card.undoId !== id || (!card.pending && !ok)) continue;
+    card.pending = false;
+    card.undo.remove();
+    card.undo = null;
+    card.body.textContent = (typeof message === "string" && message.trim()) || (ok ? "Undone." : "Couldn’t undo this result.");
+    card.remaining = SHELF_LIFE;
+    clearTimeout(card.timer);
+    card.timer = 0;
+    syncShelfTimer(key, card);
+  }
+  refreshShelf();
 }
 
 // ---------------------------------------------------------------- dock state and panel
@@ -637,10 +877,92 @@ let closeTimer = 0;
 let lineText = "";
 let captionText = "";
 let progressText = "";
+let queueCount = 0;
+let queueItems: { id: string; text: string }[] = [];
 let recordingActive = false;
 let recordingLabel = "Recording";
 let watchingActive = false;
 let watchingLabel = "Watching";
+type Confirmation = { id: string; question: string; target: string; sent: boolean };
+let confirmation: Confirmation | null = null;
+
+function renderConfirmation() {
+  confirmActions.hidden = !confirmation;
+  confirmTarget.hidden = !confirmation?.target;
+  confirmTarget.textContent = confirmation?.target ?? "";
+  for (const button of confirmButtons) {
+    if (button.dataset.decision === "always") button.hidden = !confirmation?.target;
+    button.disabled = !confirmation || confirmation.sent;
+  }
+}
+
+function onConfirm(id: string | undefined, question: string, alwaysTarget?: string) {
+  if (typeof question !== "string") return;
+  if (!question.trim()) {
+    if (id && id !== confirmation?.id) return;
+    confirmation = null;
+    renderConfirmation();
+    if (view === "confirm") {
+      lineText = "";
+      closePanel();
+      showIdleOrStatus();
+    }
+    return;
+  }
+  if (typeof id !== "string" || !id.trim()) return;
+  const target = typeof alwaysTarget === "string" && alwaysTarget.trim() ? alwaysTarget : "";
+  if (confirmation?.id !== id) dismissed = false;
+  if (confirmation?.id !== id || confirmation.question !== question || confirmation.target !== target) {
+    confirmation = { id, question, target, sent: confirmation?.id === id && confirmation.sent };
+  }
+  renderConfirmation();
+  setView("confirm", question);
+}
+
+let pressedConfirmation: Confirmation | null = null;
+confirmActions.addEventListener("pointerdown", () => { pressedConfirmation = confirmation; });
+confirmActions.addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
+  const decision = button?.dataset.decision as Decision | undefined;
+  if (!decision || !panelOpen || view !== "confirm" || !confirmation || confirmation.sent ||
+      (event.detail > 0 && pressedConfirmation !== confirmation) || (decision === "always" && !confirmation.target)) return;
+  if (sendDock({ type: "confirm_reply", id: confirmation.id, decision })) {
+    confirmation.sent = true;
+    renderConfirmation();
+  }
+});
+
+// The dock is pointer-operated; clicking a control must not focus it.
+dock.addEventListener("mousedown", (event) => {
+  if ((event.target as Element).closest("button")) event.preventDefault();
+});
+
+function renderQueue() {
+  const show = queueCount > 0;
+  queueRow.hidden = !show;
+  if (show) {
+    queuePill.textContent = queueCount === 1 ? "1 queued" : `${queueCount} queued`;
+    const preview = queueItems.map((it, i) => `${i + 1}. ${it.text}`).join("\n");
+    queuePill.title = preview || queuePill.textContent;
+  } else {
+    queuePill.textContent = "";
+    queuePill.title = "";
+  }
+}
+
+function onQueue(count: number, items: { id: string; text: string }[] = []) {
+  queueCount = Math.max(0, Number(count) || 0);
+  queueItems = Array.isArray(items) ? items : [];
+  renderQueue();
+  measurePanel();
+  reportRegions(true);
+  wake();
+}
+
+queueClear.addEventListener("click", () => {
+  if (queueRow.hidden) return;
+  sendDock({ type: "clear_queue" });
+});
 
 function renderPanelText() {
   const text = view === "confirm" ? lineText : captionText || lineText;
@@ -669,14 +991,16 @@ function setView(next: ViewState, text = "") {
   seatMain.dataset.state = next;
   seatMain.innerHTML = SEAT_GLYPH[next];
   pState.textContent = STATE_LABEL[next];
+  mascot.setMood(next);
   if (next === "confirm") lineText = text;
   else if (next !== "listening" && next !== "idle") lineText = text;
   else lineText = "";
   if (next !== "working") progressText = "";
-  seatMain.setAttribute("aria-label", text ? `Deskai: ${text}` : `Deskai, ${STATE_LABEL[next] || "ready"}`);
+  seatMain.setAttribute("aria-label", text ? `Alpha: ${text}` : `Alpha, ${STATE_LABEL[next] || "ready"}`);
   renderPanelText();
   measurePanel();
   syncPanelToState();
+  ensureWaveLoop();
 }
 
 function showIdleOrStatus() {
@@ -690,10 +1014,12 @@ const wantsPanel = () => view === "listening" || view === "working" || view === 
 function openPanel() {
   if (!dockHere) return;
   clearTimeout(closeTimer);
-  clearTimeout(idleTimer);
+  clearIdle();
   if (!panelOpen) {
     panelOpen = true;
     seatMain.setAttribute("aria-expanded", "true");
+    mascot.setPaused(false);
+    mascot.triggerWink();
     S.open.to(1, LIQUID_OPEN);
   }
   if (tucked || S.tuck.t !== 0) {
@@ -702,7 +1028,7 @@ function openPanel() {
     tuckNear = 0;
   }
   measurePanel();
-  reportRegions(true);
+  refreshShelf();
   wake();
 }
 
@@ -711,6 +1037,7 @@ function closePanel(immediate = false) {
   if (!panelOpen) return;
   panelOpen = false;
   seatMain.setAttribute("aria-expanded", "false");
+  mascot.setPaused(true);
   S.open.to(0, LIQUID_CLOSE);
   reportRegions(true);
   wake();
@@ -755,6 +1082,12 @@ seatSettings.addEventListener("click", async () => {
 
 function onState(state: AgentState, text: string) {
   clearTimeout(settleTimer);
+  // Listening can be a voice answer to the current question, not a new turn.
+  if (confirmation && (state === "listening" || state === "confirm")) return;
+  if (state !== "confirm" && confirmation) {
+    confirmation = null;
+    renderConfirmation();
+  }
   if (state === "idle") {
     progressText = "";
     if (text === "Stopped") {
@@ -811,6 +1144,19 @@ function onNotification(title: string, body = "") {
   }
 }
 
+function onProfiles(active: string, activeName = "") {
+  const cleanId = (active || "default").trim().toLowerCase();
+  const label = (activeName || cleanId).trim();
+  if (!cleanId || cleanId === "default" || !label) {
+    pMode.hidden = true;
+    pMode.textContent = "";
+  } else {
+    pMode.textContent = label;
+    pMode.hidden = false;
+  }
+  measurePanel();
+}
+
 function onProgress(step: number, total: number, label = "") {
   if (!total || total <= 0 || !step || step <= 0) {
     progressText = "";
@@ -828,10 +1174,18 @@ function onProgress(step: number, total: number, label = "") {
 
 const BAR_COUNT = 30;
 const levels = new Array<number>(BAR_COUNT).fill(0);
+let waveRaf = 0;
+
+function ensureWaveLoop() {
+  if (view === "listening" && dockHere && !waveRaf) {
+    waveRaf = requestAnimationFrame(drawWave);
+  }
+}
 
 function drawWave() {
-  requestAnimationFrame(drawWave);
+  waveRaf = 0;
   if (view !== "listening" || !dockHere) return;
+  waveRaf = requestAnimationFrame(drawWave);
   const dpr = window.devicePixelRatio || 1;
   const w = wave.clientWidth;
   const h = wave.clientHeight;
@@ -845,7 +1199,7 @@ function drawWave() {
   ctx.clearRect(0, 0, w, h);
   const step = w / BAR_COUNT;
   const bar = Math.max(2.5, step * 0.42);
-  ctx.fillStyle = "#007cf7";
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--blue").trim() || "#007cf7";
   levels.forEach((lv, i) => {
     const bh = Math.max(3, Math.pow(lv, 0.7) * (h - 4));
     ctx.globalAlpha = 0.35 + 0.65 * (i / BAR_COUNT);
@@ -854,11 +1208,12 @@ function drawWave() {
     ctx.fill();
   });
 }
-requestAnimationFrame(drawWave);
 
 function onLevel(v: number) {
+  const clamped = clamp(v, 0, 1);
   levels.shift();
-  levels.push(clamp(v, 0, 1));
+  levels.push(clamped);
+  mascot.setAudioLevel(clamped);
 }
 
 // ---------------------------------------------------------------- captions, ghost, glow
@@ -915,7 +1270,7 @@ const MARK_LIFE = 75_000;
 const RING_PAD = 6;
 const NOTE_GAP = 10;
 const EDGE = 12;
-const ALERT_ICON = '<svg viewBox="0 0 24 24"><path d="M12 7v6.2"/><circle cx="12" cy="16.6" r="1.35"/></svg>';
+const ALERT_ICON = iconSvg(TriangleAlert);
 let marksTimer = 0;
 
 function clearMarks() {
@@ -984,6 +1339,12 @@ function handle(msg: Msg) {
   switch (msg.type) {
     case "state":
       return onState(msg.state, msg.text ?? "");
+    case "confirm":
+      return onConfirm(msg.id, msg.question, msg.always_target);
+    case "shelf_item":
+      return onShelfItem(msg);
+    case "undo_result":
+      return onUndoResult(msg.id, msg.ok === true, msg.message);
     case "level":
       return onLevel(msg.value);
     case "caption":
@@ -998,12 +1359,16 @@ function handle(msg: Msg) {
       return removeMarks(msg.ids ?? []);
     case "progress":
       return onProgress(msg.step, msg.total, msg.label ?? "");
+    case "queue":
+      return onQueue(msg.count, msg.items ?? []);
     case "recording":
       return onRecording(Boolean(msg.active), msg.events ?? 0, msg.status ?? "");
     case "watching":
       return onWatching(Boolean(msg.active), msg.count ?? 0, msg.label ?? "");
     case "notification":
       return onNotification(msg.title ?? "", msg.body ?? "");
+    case "profiles":
+      return onProfiles(msg.active ?? "default", msg.active_name ?? "");
   }
 }
 
@@ -1032,26 +1397,169 @@ function applyHosting() {
     measurePanel();
     armIdle();
   } else {
-    clearTimeout(idleTimer);
+    clearIdle();
     clearTimeout(closeTimer);
     panelOpen = false;
     S.open.jump(0);
   }
-  reportRegions(true);
+  pointerOverDock = false;
+  cursor = null;
+  refreshShelf();
   wake();
 }
 
 function onPrefs(next: UiPrefs) {
   const was = prefs;
   prefs = next;
+  applyTheme(deriveTheme(next.dockColor, next.textColor));
+  mascot.setAppearance(next.mascotShape, next.mascotColor);
   if (was.monitor !== next.monitor) applyHosting();
   if (!next.autohide && tucked) untuck();
   else armIdle();
 }
 
+// ---------------------------------------------------------------- launch animation
+
+let intro: IntroHandle | null = null;
+let otherMonitors: { left: number; top: number; width: number; height: number }[] = [];
+
+/** A monitor's physical rectangle in this window's CSS pixels (off-screen ones land outside 0..W). */
+function monitorInCss(m: { left: number; top: number; width: number; height: number }) {
+  const { sx, sy } = scaleXY();
+  const ox = monitorBounds?.left ?? 0;
+  const oy = monitorBounds?.top ?? 0;
+  return { x: (m.left - ox) * sx, y: (m.top - oy) * sy, w: m.width * sx, h: m.height * sy };
+}
+
+/** Where the dock's screen centre is, seen from this window (other screens only). */
+function dockScreenCenter(): { x: number; y: number } | null {
+  const main = otherMonitors[chosenMonitor()];
+  if (!main || !monitorBounds || main.left === undefined) return null;
+  const r = monitorInCss(main);
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+}
+
+/** The other screens' rectangles, seen from the dock's window. */
+function otherScreens() {
+  if (!monitorBounds) return [];
+  return otherMonitors
+    .filter((_, i) => i !== chosenMonitor())
+    .filter((m) => m.left !== undefined)
+    .map(monitorInCss);
+}
+
+/** The middle of the dock's body once it is fully out: where the drop flies to. */
+function introTarget() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  const [x, y] = xy(DOCK_WIDTH / 2, S.pv.t);
+  return { x, y, depth: DOCK_WIDTH, band: BAND, out: OUT[edge] };
+}
+
+/** The dock's live outline (including the slide out of the wall), for the intro to paint. */
+function introDockShape() {
+  const m = new DOMMatrixReadOnly(getComputedStyle(dockStage).transform === "none" ? undefined : getComputedStyle(dockStage).transform);
+  return { d: dockEdge.getAttribute("d") ?? "", dx: m.m41, dy: m.m42 };
+}
+
+async function setIntroCapture(on: boolean) {
+  reportRegions(true);
+  if (!inTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("intro_active", { on }).catch(() => undefined);
+}
+
+async function requestIntroSkip() {
+  if (!inTauri) return intro?.skip();
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit("intro-skip").catch(() => intro?.skip());
+}
+
+function introPerfFlag() {
+  try {
+    return localStorage.getItem("deskai.introPerf") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function startIntro(tries = 0) {
+  if (intro) return;
+  if (reduce || overlayHidden) return revealDock();
+  if (window.innerWidth < 2 || window.innerHeight < 2) {
+    // The window has no size yet (still being placed on its monitor): try again shortly.
+    if (tries < 20) window.setTimeout(() => startIntro(tries + 1), 100);
+    else revealDock();
+    return;
+  }
+  const main = dockHere;
+  if (main) {
+    if (panelOpen) closePanel(true);
+    clearIdle();
+    dock.style.opacity = "0";
+    dock.inert = true;
+  }
+  intro = playIntro({
+    main,
+    dockColor: prefs.dockColor,
+    sound: prefs.introSound,
+    mainCenter: main ? null : dockScreenCenter(),
+    others: main ? otherScreens() : [],
+    target: introTarget,
+    dockShape: introDockShape,
+    onEmerge: () => {
+      // Put the (still invisible) dock fully out at its final shape, so the intro can read the
+      // outline and morph the drop into exactly it.
+      tucked = false;
+      S.tuck.jump(0);
+      S.peek.jump(0);
+      S.ps.jump(0);
+      idleDelay = 2000;
+      render();
+    },
+    onLand: () => {
+      // The painted outline now matches the dock exactly: fade the real one (and its seats) in.
+      dock.style.transition = "opacity 220ms cubic-bezier(0.23, 1, 0.32, 1)";
+      dock.style.opacity = "";
+      dock.inert = false;
+      window.setTimeout(() => (dock.style.transition = ""), 260);
+      wake();
+    },
+    onDone: () => {
+      intro = null;
+      dock.style.opacity = "";
+      dock.inert = false;
+      void setIntroCapture(false);
+      armIdle();
+      wake();
+    },
+    onRequestSkip: () => void requestIntroSkip(),
+    slow: inTauri ? 1 : Number(new URLSearchParams(location.search).get("slow")) || 1,
+    from: inTauri ? 0 : Number(new URLSearchParams(location.search).get("from")) || 0,
+    // ?perf in the browser preview, or localStorage "deskai.introPerf" = "1" in the app.
+    perf: new URLSearchParams(location.search).has("perf") || introPerfFlag(),
+  });
+  void setIntroCapture(true);
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && intro) void requestIntroSkip();
+});
+
 // ---------------------------------------------------------------- agent link
 
 let socket: WebSocket | null = null;
+
+function sendDock(
+  message:
+    | { type: "confirm_reply"; id: string; decision: Decision }
+    | { type: "undo"; id: string }
+    | { type: "clear_queue" },
+) {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
+}
 
 async function connect() {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -1071,10 +1579,16 @@ async function connect() {
   ws.onopen = () => (socket = ws);
   ws.onclose = () => {
     socket = null;
+    for (const card of shelfCards.values()) clearTimeout(card.timer);
+    shelfCards.clear();
+    shelf.replaceChildren();
+    refreshShelf();
+    if (confirmation || view === "confirm") onConfirm(undefined, "");
     glow.classList.remove("on");
     ghost.classList.remove("on");
     onCaption("");
     progressText = "";
+    onQueue(0, []);
     clearMarks();
     onRecording(false);
     onWatching(false);
@@ -1089,7 +1603,10 @@ async function bindShell() {
   monitorIndex = await invoke<number>("overlay_index").catch(() => 0);
   const monitors = await invoke<unknown[]>("monitors_list").catch(() => []);
   monitorCount = Math.max(1, monitors.length);
+  otherMonitors = monitors as typeof otherMonitors;
   prefs = await initUiPrefs(onPrefs);
+  applyTheme(deriveTheme(prefs.dockColor, prefs.textColor));
+  mascot.setAppearance(prefs.mascotShape, prefs.mascotColor);
 
   const saved = await invoke<{ edge?: Edge; along?: number } | null>("dock_state_load").catch(() => null);
   if (saved?.edge && ["left", "right", "top", "bottom"].includes(saved.edge)) edge = saved.edge;
@@ -1101,6 +1618,7 @@ async function bindShell() {
     monitorBounds = e.payload;
     const list = await invoke<unknown[]>("monitors_list").catch(() => []);
     monitorCount = Math.max(1, list.length);
+    otherMonitors = list as typeof otherMonitors;
     applyHosting();
     W = window.innerWidth;
     H = window.innerHeight;
@@ -1111,20 +1629,28 @@ async function bindShell() {
   });
   await listen<{ x: number; y: number }>("dock-cursor", (e) => onCursor(e.payload.x, e.payload.y));
   await listen("dock-reset", () => {
-    edge = "right";
     pinned = false;
     moveTo("right", H / 2);
     untuck();
+    saveDock();
   });
   await listen<string>("visibility", (e) => {
+    overlayHidden = e.payload === "hidden";
     document.body.dataset.visibility = e.payload;
+    pointerOverDock = false;
+    cursor = null;
+    refreshShelf();
   });
   await listen("panic-request", () => socket?.send(JSON.stringify({ type: "panic" })));
+  await listen("intro-skip", () => intro?.skip());
+  await listen("intro-play", () => startIntro());
 
   dock.dataset.on = "";
   applyHosting();
   render();
   armIdle();
+  if (prefs.intro && !reduce) window.setTimeout(() => startIntro(), 350);
+  else revealDock();
 }
 
 window.addEventListener("resize", () => {
@@ -1201,7 +1727,22 @@ if (inTauri) {
   W = window.innerWidth;
   H = window.innerHeight;
   S.pv.jump(H / 2);
-  void initUiPrefs(onPrefs);
+  void initUiPrefs(onPrefs).then((p) => {
+    // Preview in a plain browser: ?dock=%23123d2b&text=%23e8fff2 tries colors, ?intro=0 skips the animation.
+    const q = new URLSearchParams(location.search);
+    prefs = { ...p, dockColor: q.get("dock") ?? p.dockColor, textColor: q.get("text") ?? p.textColor };
+    applyTheme(deriveTheme(prefs.dockColor, prefs.textColor));
+    if (q.get("screens") === "2") {
+      // Pretend a second screen sits to the left, so its dots can be seen arriving.
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      monitorBounds = { left: 0, top: 0, width: w, height: h + 1, primary: true };
+      otherMonitors = [{ left: 0, top: 0, width: w, height: h }, { left: -w, top: 0, width: w, height: h }];
+      monitorCount = 2;
+    }
+    if (q.get("intro") !== "0") startIntro();
+    else revealDock();
+  });
   setView("idle");
   window.addEventListener("pointermove", (e) => onCursor(e.clientX / scaleXY().sx, e.clientY / scaleXY().sy));
   demo();

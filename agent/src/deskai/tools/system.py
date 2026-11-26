@@ -13,7 +13,9 @@ import re
 import shutil
 import subprocess
 import tarfile
+import threading
 import time
+import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,12 +23,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..config import TRASH_DIR, settings
+from ..processes import registry as process_registry
 from ..safety import (
     ensure_allowed,
     has_risky_extension,
     is_allowed,
     is_private_part,
     pop_undo,
+    protect_approvals,
     push_undo,
     readable_text_path,
     resolve,
@@ -272,16 +276,32 @@ def _fmt_size(n: int) -> str:
 @tool("list_dir", "List a folder, newest first. Use this to find 'that zip' or 'the latest file'.",
       {"path": S("Folder"), "pattern": S("Glob like *.zip"), "limit": S("Max entries", "integer")},
       ["path"], group="files")
-def list_dir(path: str, pattern: str = "*", limit: int = 40) -> str:
-    p = resolve(path)
-    entries = sorted(p.glob(pattern), key=lambda e: e.stat().st_mtime, reverse=True)[:limit]
+def list_dir(path: str, pattern: str = "*", limit: int = 40) -> Result:
+    raw = resolve(path, canonical=False)
+    p = ensure_allowed(resolve(path))
+    if _has_private_component(raw) or _has_private_component(p):
+        raise PermissionError(f"Refusing to list private folder: {p}")
+    pat = (pattern or "*").strip()
+    if not pat or "/" in pat or "\\" in pat or ".." in pat:
+        raise ValueError("Pattern must be a simple filename glob without path separators or '..'.")
+    cap = max(1, min(int(limit or 40), 200))
+    rows: list[tuple[float, str, int, bool]] = []
+    for e in p.glob(pat):
+        if _has_private_component(e) or not is_allowed(e):
+            continue
+        try:
+            st = e.lstat()
+            is_dir = e.is_dir()
+        except OSError:
+            continue
+        rows.append((st.st_mtime, e.name, st.st_size, is_dir))
+    rows.sort(key=lambda r: r[0], reverse=True)
     lines = []
-    for e in entries:
-        st = e.stat()
-        when = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
-        kind = "dir " if e.is_dir() else _fmt_size(st.st_size)
-        lines.append(f"{when}  {kind:>7}  {e.name}")
-    return f"{p}\n" + ("\n".join(lines) or "(empty)")
+    for mtime, name, size, is_dir in rows[:cap]:
+        when = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+        kind = "dir " if is_dir else _fmt_size(size)
+        lines.append(f"{when}  {kind:>7}  {name}")
+    return Result(f"{p}\n" + ("\n".join(lines) or "(empty)"), untrusted=True)
 
 
 _SKIP_DIRS = frozenset({"node_modules", "appdata", "__pycache__", ".git"})
@@ -405,7 +425,7 @@ class _Transfer:
 
 
 def _transfer_paths(src: str, dest: str, *, extract: bool = False) -> _Transfer:
-    source = ensure_allowed(resolve(src, canonical=False).resolve())
+    source = protect_approvals(ensure_allowed(resolve(src)), subtree=True)
     if extract and not dest:
         target = source.with_name(source.name.split(".", 1)[0])
     else:
@@ -415,7 +435,7 @@ def _transfer_paths(src: str, dest: str, *, extract: bool = False) -> _Transfer:
     # Reject an implicit child link rather than replacing it or writing through it.
     if target != target.resolve():
         raise PermissionError(f"Destination redirects: {target}")
-    target = ensure_allowed(target)
+    target = protect_approvals(ensure_allowed(target), subtree=True)
     if source == target or (not extract and source in target.parents):
         raise ValueError("The destination cannot be the source or inside it.")
     return _Transfer(source, target, target.exists(), target.is_dir())
@@ -508,7 +528,28 @@ def extract_archive(path: str, dest: str = "", *, _transfer: _Transfer | Excepti
         seven = shutil.which("7z") or r"C:\Program Files\7-Zip\7z.exe"
         if not Path(seven).exists():
             raise RuntimeError("This archive type needs 7-Zip, which is not installed.")
-        subprocess.run([seven, "x", str(src), f"-o{out}", "-y"], check=True,
+        listing = subprocess.run([seven, "l", "-slt", str(src)], check=True,
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 creationflags=NO_WINDOW)
+        members: list[str] = []
+        in_entries = False
+        for line in listing.stdout.splitlines():
+            stripped = line.strip()
+            if stripped == "----------":
+                in_entries = True
+                continue
+            if not in_entries:
+                continue
+            if stripped.startswith("Path = "):
+                members.append(stripped[len("Path = "):])
+            elif stripped.startswith("Symbolic Link = ") and stripped[len("Symbolic Link = "):].strip():
+                raise PermissionError("Archive contains a symbolic link.")
+            elif stripped.startswith("Attributes = "):
+                attrs = stripped[len("Attributes = "):]
+                if "l" in attrs.lower():
+                    raise PermissionError("Archive contains a symbolic link or reparse point.")
+        _safe_members(members, out)
+        subprocess.run([seven, "x", str(src), f"-o{out}", "-y", "-snl"], check=True,
                        capture_output=True, creationflags=NO_WINDOW)
     count = sum(1 for _ in out.rglob("*"))
     if created:
@@ -520,13 +561,34 @@ def _overwrite_q(args: dict) -> str | None:
     return _transfer_q(args)
 
 
+def _backup_existing(target: Path) -> Path | None:
+    if not target.exists():
+        return None
+    backup = TRASH_DIR / f"overwrite-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}" / target.name
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_dir():
+        shutil.copytree(target, backup)
+    else:
+        shutil.copy2(target, backup)
+    return backup
+
+
 @tool("move_path", "Move or rename a file or folder.", {"src": S("Source"), "dest": S("Destination")},
       ["src", "dest"], risk=_overwrite_q, group="files")
 def move_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = None) -> str:
     transfer = _action_paths(src, dest, _transfer)
     s, d = transfer.source, transfer.target
+    backup = _backup_existing(d) if transfer.target_exists else None
     _move_exact(s, d)
-    push_undo(f"move {s.name}", lambda: (_move_exact(d, s), f"Moved it back to {s}.")[1])
+
+    def _undo_move() -> str:
+        _move_exact(d, s)
+        if backup is not None and backup.exists():
+            shutil.move(str(backup), str(d))
+            return f"Moved it back to {s} and restored previous {d.name}."
+        return f"Moved it back to {s}."
+
+    push_undo(f"move {s.name}", _undo_move)
     return f"Moved to {d}."
 
 
@@ -535,60 +597,131 @@ def move_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = 
 def copy_path(src: str, dest: str, *, _transfer: _Transfer | Exception | None = None) -> str:
     transfer = _action_paths(src, dest, _transfer)
     s, d = transfer.source, transfer.target
-    shutil.copytree(s, d) if s.is_dir() else _copy_file_exact(s, d)
-    push_undo(f"copy {s.name}", lambda: (shutil.rmtree(d) if d.is_dir() else d.unlink(), "Removed the copy.")[1])
+    backup = _backup_existing(d) if transfer.target_exists else None
+    if s.is_dir():
+        shutil.copytree(s, d, dirs_exist_ok=True)
+    else:
+        _copy_file_exact(s, d)
+
+    def _undo_copy() -> str:
+        if d.is_dir():
+            shutil.rmtree(d)
+        elif d.exists():
+            d.unlink()
+        if backup is not None and backup.exists():
+            shutil.move(str(backup), str(d))
+            return f"Removed the copy and restored previous {d.name}."
+        return "Removed the copy."
+
+    push_undo(f"copy {s.name}", _undo_copy)
     return f"Copied to {d}."
 
 
-@tool("delete_paths", "Delete files or folders. They go to Deskai's trash and can be undone.",
+@tool("delete_paths", "Delete files or folders. They go to Alpha's trash and can be undone.",
       {"paths": S("Paths to delete", "array", items={"type": "string"})}, ["paths"],
       risk=lambda a: f"Delete {len(a['paths'])} item{'s' if len(a['paths']) != 1 else ''}"
                      f" ({', '.join(Path(p).name for p in a['paths'][:3])})?",
       group="files")
 def delete_paths(paths: list[str]) -> str:
-    batch = TRASH_DIR / time.strftime("%Y%m%d-%H%M%S")
+    batch = TRASH_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     moved: list[tuple[Path, Path]] = []
-    for raw in paths:
-        p = ensure_allowed(resolve(raw))
-        target = batch / str(len(moved)) / p.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(p), str(target))
-        moved.append((p, target))
 
     def restore() -> str:
         for orig, t in moved:
             shutil.move(str(t), str(orig))
         return f"Restored {len(moved)} item(s)."
-    push_undo(f"delete {len(moved)} item(s)", restore)
+
+    try:
+        for raw in paths:
+            p = protect_approvals(ensure_allowed(resolve(raw)), subtree=True)
+            target = batch / str(len(moved)) / p.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p), str(target))
+            moved.append((p, target))
+    finally:
+        if moved:
+            push_undo(f"delete {len(moved)} item(s)", restore)
     return f"Deleted {len(moved)} item(s)."
 
 
 @tool("create_folder", "Create a folder.", {"path": S("Folder")}, ["path"], group="files")
 def create_folder(path: str) -> str:
     p = ensure_allowed(resolve(path))
+    existed = p.exists()
     p.mkdir(parents=True, exist_ok=True)
-    push_undo(f"create {p.name}", lambda: (p.rmdir() if not any(p.iterdir()) else None, "Removed the folder if empty.")[1])
+    if not existed:
+        push_undo(f"create {p.name}", lambda: (p.rmdir() if not any(p.iterdir()) else None, "Removed the folder if empty.")[1])
     return f"Created {p}."
 
 
+_WINDOWS_DEVICE_RE = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.I)
+
+
+def _has_reserved_device(p: Path) -> bool:
+    parts = p.parts[1:] if p.anchor else p.parts
+    return any(_WINDOWS_DEVICE_RE.match(part.rstrip(" .")) for part in parts if part != "..")
+
+
+def _validate_write_path(raw_path: str) -> tuple[Path, Path]:
+    raw = resolve(raw_path, canonical=False)
+    if str(raw).startswith(("\\\\.\\", "\\\\?\\")):
+        raise PermissionError(f"Windows device or extended path is not allowed: {raw}")
+    tail = str(raw)[len(raw.drive):] if raw.drive else str(raw)
+    if ":" in tail:
+        raise PermissionError(f"Alternate data streams are not allowed: {raw}")
+    if _has_reserved_device(raw):
+        raise PermissionError(f"Reserved Windows device name is not allowed: {raw}")
+    resolved = ensure_allowed(resolve(raw_path))
+    if _has_private_component(raw) or _has_private_component(resolved):
+        raise PermissionError(f"Refusing to write private path: {resolved}")
+    if _has_reserved_device(resolved):
+        raise PermissionError(f"Reserved Windows device name is not allowed: {resolved}")
+    return raw, resolved
+
+
 def _write_q(args: dict) -> str | None:
-    path = resolve(args["path"], canonical=False)
-    exists = path.exists()
-    if _runnable_path(path):
+    raw = resolve(args["path"], canonical=False)
+    resolved = resolve(args["path"])
+    exists = resolved.exists()
+    args["_write_exists"] = exists
+    if _runnable_path(raw) or _runnable_path(resolved):
         action = "Overwrite" if exists else "Write to"
-        return f"{action} {path}? Windows may execute this file."
-    return f"Overwrite {path.name}?" if exists else None
+        return f"{action} {raw}? Windows may execute this file."
+    return f"Overwrite {raw.name}?" if exists else None
 
 
 @tool("write_text_file", "Create or overwrite a text file.",
       {"path": S("File"), "content": S("Text")}, ["path", "content"],
       risk=_write_q, group="files")
-def write_text_file(path: str, content: str) -> str:
-    p = ensure_allowed(resolve(path))
-    before = p.read_bytes() if p.exists() else None
+def write_text_file(path: str, content: str, *, _write_exists: bool | None = None) -> str:
+    _, p = _validate_write_path(path)
+    if p.is_dir():
+        raise IsADirectoryError(f"Cannot write text to a folder: {p}")
+    exists = p.exists()
+    if _write_exists is not None and exists != _write_exists:
+        raise FileExistsError(f"The destination changed before execution: {p}")
+    before: bytes | None = None
+    backup_path: Path | None = None
+    if exists:
+        if p.stat().st_size <= 5 * 1024 * 1024:
+            before = p.read_bytes()
+        else:
+            backup_path = TRASH_DIR / f"write-backup-{time.strftime('%Y%m%d-%H%M%S')}-{p.name}"
+            backup_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, backup_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
-    push_undo(f"write {p.name}", lambda: (p.write_bytes(before) if before is not None else p.unlink(), "Restored the file.")[1])
+
+    def _undo_write() -> str:
+        if before is not None:
+            p.write_bytes(before)
+        elif backup_path is not None and backup_path.exists():
+            shutil.move(str(backup_path), str(p))
+        elif p.exists():
+            p.unlink()
+        return "Restored the file."
+
+    push_undo(f"write {p.name}", _undo_write)
     return f"Wrote {len(content)} chars to {p}."
 
 
@@ -603,24 +736,122 @@ def undo_last() -> str:
     return pop_undo()
 
 
-@tool("run_powershell", "Run a PowerShell command and return its output. Use only when no other "
-      "tool fits. Always needs the user's yes.", {"command": S("PowerShell command")}, ["command"],
+def _terminate_popen(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        proc.kill()
+    except OSError:
+        pass
+
+
+@tool("run_powershell", "Run a PowerShell command and return its output. Set background=true for long-running "
+      "commands so they keep running in the Background Process Manager. Always needs the user's yes.",
+      {"command": S("PowerShell command"),
+       "background": S("Run in background and return immediately (default false)", "boolean")},
+      ["command"],
       risk="Run this PowerShell command? {command}")
-def run_powershell(command: str) -> Result:
-    proc = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True,
-                          text=True, timeout=120, creationflags=NO_WINDOW)
-    out = (proc.stdout + proc.stderr).strip()[:6000]
-    return Result(f"exit {proc.returncode}\n{out}", untrusted=True)
+def run_powershell(command: str, background: bool = False) -> Result:
+    if type(background) is not bool:
+        raise ValueError("background must be a boolean.")
+    proc = subprocess.Popen(
+        [_windows_exe("powershell.exe"), "-NoProfile", "-Command", command],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=NO_WINDOW,
+    )
+    short_cmd = " ".join(command.split())
+    label = f"PowerShell: {short_cmd[:70]}" + ("…" if len(short_cmd) > 70 else "")
+    managed = process_registry.register(
+        "shell",
+        label,
+        detail=short_cmd,
+        pid=proc.pid,
+        stop_fn=lambda p=proc: _terminate_popen(p),
+    )
+
+    if background:
+        def _pump_bg() -> None:
+            try:
+                if proc.stdout is not None:
+                    for line in proc.stdout:
+                        process_registry.append_output(managed.id, line)
+                rc = proc.wait()
+                status = "completed" if rc == 0 else "failed"
+                process_registry.finish(managed.id, status, returncode=rc, note=f"Exited with code {rc}.")
+            except Exception as exc:  # noqa: BLE001
+                process_registry.finish(managed.id, "failed", note=f"Error: {exc}")
+
+        threading.Thread(target=_pump_bg, daemon=True, name=f"ps-{managed.id}").start()
+        return Result(
+            f"Started background PowerShell process (id={managed.id}, pid={proc.pid}). "
+            "You can view live output or stop it in Settings -> Activity.",
+            untrusted=False,
+        )
+
+    chunks: list[str] = []
+    collected = 0
+
+    def _read_fg() -> None:
+        nonlocal collected
+        if proc.stdout is None:
+            return
+        for line in proc.stdout:
+            process_registry.append_output(managed.id, line)
+            if collected < 6000:
+                take = line[: 6000 - collected]
+                chunks.append(take)
+                collected += len(take)
+
+    reader = threading.Thread(target=_read_fg, daemon=True, name=f"ps-read-{managed.id}")
+    reader.start()
+    try:
+        rc = proc.wait(timeout=120)
+        reader.join(timeout=2.0)
+        status = "completed" if rc == 0 else "failed"
+        process_registry.finish(managed.id, status, returncode=rc, note=f"Exited with code {rc}.")
+    except subprocess.TimeoutExpired:
+        _terminate_popen(proc)
+        reader.join(timeout=1.0)
+        process_registry.finish(managed.id, "failed", note="Timed out after 120s.")
+        raise
+    except BaseException:
+        _terminate_popen(proc)
+        process_registry.finish(managed.id, "stopped", note="Cancelled.")
+        raise
+
+    out = "".join(chunks).strip()[:6000]
+    return Result(f"exit {rc}\n{out}", untrusted=True)
 
 
-def _read_clipboard_text() -> str:
+def _open_clipboard_retry(win32clipboard) -> None:
+    for attempt in range(3):
+        try:
+            win32clipboard.OpenClipboard()
+            return
+        except Exception:  # noqa: BLE001
+            if attempt == 2:
+                raise
+            time.sleep(0.02)
+
+
+def _read_clipboard_text() -> str | None:
     import win32clipboard
 
-    win32clipboard.OpenClipboard()
+    _open_clipboard_retry(win32clipboard)
     try:
         return str(win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT))
     except TypeError:
-        return ""
+        return None
     finally:
         win32clipboard.CloseClipboard()
 
@@ -628,7 +859,7 @@ def _read_clipboard_text() -> str:
 def _write_clipboard_text(text: str) -> None:
     import win32clipboard
 
-    win32clipboard.OpenClipboard()
+    _open_clipboard_retry(win32clipboard)
     try:
         win32clipboard.EmptyClipboard()
         win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
@@ -638,7 +869,7 @@ def _write_clipboard_text(text: str) -> None:
 
 @tool("clipboard_read", "Read the current text on the clipboard.", group="core")
 def clipboard_read() -> Result:
-    return Result(_read_clipboard_text()[:4000], untrusted=True)
+    return Result((_read_clipboard_text() or "")[:4000], untrusted=True)
 
 
 @tool("clipboard_write", "Put text on the clipboard. Saves previous text to undo when possible.",

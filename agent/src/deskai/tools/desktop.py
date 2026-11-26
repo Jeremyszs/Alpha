@@ -41,16 +41,25 @@ def _key(name: str):
 
 
 def press_combo(combo: str) -> None:
-    parts = [p for p in combo.replace(" + ", "+").split("+") if p.strip()] or ["+"]
+    norm = combo.replace(" + ", "+").strip()
+    if norm.endswith("++"):
+        parts = [p for p in norm[:-2].split("+") if p.strip()] + ["+"]
+    else:
+        parts = [p for p in norm.split("+") if p.strip()] or ["+"]
     keys = [_key(p) for p in parts]
-    for k in keys[:-1]:
-        kb.press(k)
+    pressed: list[Any] = []
     try:
+        for k in keys[:-1]:
+            kb.press(k)
+            pressed.append(k)
         kb.press(keys[-1])
         kb.release(keys[-1])
     finally:
-        for k in reversed(keys[:-1]):
-            kb.release(k)
+        for k in reversed(pressed):
+            try:
+                kb.release(k)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def release_all() -> None:
@@ -96,7 +105,7 @@ def _windows() -> list[tuple[int, str, str]]:
         if not win32gui.IsWindowVisible(hwnd) or win32gui.GetWindow(hwnd, win32con.GW_OWNER):
             return True
         title = win32gui.GetWindowText(hwnd)
-        if not title or title in {"Program Manager", "Deskai"}:
+        if not title or title in {"Program Manager", "Deskai", "Alpha"}:
             return True
         ex = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
         if ex & win32con.WS_EX_TOOLWINDOW:
@@ -146,7 +155,7 @@ def focus_hwnd(hwnd: int) -> None:
     try:
         win32gui.SetForegroundWindow(hwnd)
     except Exception:  # noqa: BLE001
-        user32.SwitchToThisWindow(hwnd, True)
+        user32.SwitchToThisWindow(ctypes.c_void_p(hwnd), True)
     time.sleep(0.15)
 
 
@@ -155,8 +164,8 @@ def visible_windows_summary() -> str:
 
 
 @tool("list_windows", "List open windows with their app names.", rung=2)
-def list_windows() -> str:
-    return "\n".join(f"{t}  [{p}]" for _, t, p in _windows()) or "No windows."
+def list_windows() -> Result:
+    return Result("\n".join(f"{t}  [{p}]" for _, t, p in _windows()) or "No windows.", untrusted=True)
 
 
 @tool("focus_window", "Bring a window to the front by part of its title or process name.",
@@ -358,12 +367,22 @@ def snap_window(window: str, position: str) -> Result:
     hwnd = find_window(window)
     title = win32gui.GetWindowText(hwnd) or window
     was_maximized = bool(win32gui.IsZoomed(hwnd))
-    if win32gui.IsIconic(hwnd):
+    was_minimized = bool(win32gui.IsIconic(hwnd))
+    if was_minimized:
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        time.sleep(0.05)
 
-    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    cur_size = (max(1, right - left), max(1, bottom - top))
     cur_mon = monitor_info_for_window(hwnd)
+    if was_maximized or was_minimized:
+        try:
+            nl, nt, nr, nb = win32gui.GetWindowPlacement(hwnd)[4]
+            cur_size = (max(1, nr - nl), max(1, nb - nt))
+        except Exception:  # noqa: BLE001
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            cur_size = (max(1, right - left), max(1, bottom - top))
+    else:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        cur_size = (max(1, right - left), max(1, bottom - top))
 
     if position == "next_monitor":
         monitors = list_monitors()
@@ -374,7 +393,7 @@ def snap_window(window: str, position: str) -> Result:
         if was_maximized:
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
         x, y, w, h = compute_snap_rect(target_mon["work"], "center", cur_size)
-        user32.SetWindowPos(
+        ok = user32.SetWindowPos(
             ctypes.c_void_p(hwnd),
             None,
             x,
@@ -383,6 +402,8 @@ def snap_window(window: str, position: str) -> Result:
             h,
             win32con.SWP_NOZORDER | win32con.SWP_SHOWWINDOW,
         )
+        if not ok:
+            raise PermissionError(f"Windows refused to move {title} (it may be running as administrator).")
         if was_maximized:
             win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
         time.sleep(0.1)
@@ -400,7 +421,7 @@ def snap_window(window: str, position: str) -> Result:
     if was_maximized:
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     x, y, w, h = compute_snap_rect(cur_mon["work"], position, cur_size)
-    user32.SetWindowPos(
+    ok = user32.SetWindowPos(
         ctypes.c_void_p(hwnd),
         None,
         x,
@@ -409,6 +430,8 @@ def snap_window(window: str, position: str) -> Result:
         h,
         win32con.SWP_NOZORDER | win32con.SWP_SHOWWINDOW,
     )
+    if not ok:
+        raise PermissionError(f"Windows refused to move {title} (it may be running as administrator).")
     time.sleep(0.1)
     return Result(
         f"Snapped {title} to {position} ({x}, {y}, {w}x{h}). Foreground is now: {foreground_info()}.",

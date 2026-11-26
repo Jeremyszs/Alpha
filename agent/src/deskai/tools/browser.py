@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect as _pyinspect
 import itertools
 import json
 import logging
@@ -13,6 +14,7 @@ import secrets
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote_plus, urlsplit
 
 from websockets.asyncio.server import ServerConnection, serve
@@ -22,6 +24,7 @@ from websockets.http11 import Request, Response
 
 from ..bus import bus
 from ..config import BROWSER_PAIRING_FILE, DATA_DIR, settings
+from ..safety import ApprovalScope, domain_approval
 from .base import Result, S, tool
 
 log = logging.getLogger("deskai.browser")
@@ -33,8 +36,8 @@ _NATIVE_HOST_REG_PATHS = (
     rf"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{NATIVE_HOST_NAME}",
 )
 
-NO_EXTENSION = ("Browser tab control needs the Deskai Bridge Chrome extension loaded in "
-                "chrome://extensions (Developer mode -> Load unpacked -> Deskai/extension). "
+NO_EXTENSION = ("Browser tab control needs the Alpha Bridge Chrome extension loaded in "
+                "chrome://extensions (Developer mode -> Load unpacked -> extension). "
                 "Once loaded, it connects automatically.")
 
 
@@ -118,7 +121,7 @@ def ensure_bridge_pairing(data_dir: Path | None = None,
     _atomic_write(launcher, f'@echo off\r\n"{sys.executable}" "{host_script}"\r\n')
     manifest = {
         "name": NATIVE_HOST_NAME,
-        "description": "Deskai Bridge local pairing host",
+        "description": "Alpha Bridge local pairing host",
         "path": str(launcher),
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/"],
@@ -146,7 +149,10 @@ class Bridge:
     def __init__(self) -> None:
         self.ws: ServerConnection | None = None
         self.key: bytes | None = None
-        self.confirm: Callable[[str], Awaitable[bool]] | None = None
+        self.confirm: Callable[..., Awaitable[bool]] | None = None
+        self.on_challenge: Callable[[dict[str, Any]], Any] | None = None
+        self.on_event: Callable[[dict[str, Any]], Any] | None = None
+        self._recording_state: dict[str, Any] = {"active": False, "events": 0}
         self.pending: dict[int, asyncio.Future] = {}
         self.ids = itertools.count(1)
 
@@ -202,8 +208,13 @@ class Bridge:
         keepalive = asyncio.create_task(self._keepalive(ws))
         try:
             await ws.send(json.dumps({"type": "ready"}))
+            if self._recording_state.get("active"):
+                await ws.send(json.dumps({"type": "recording", **self._recording_state}))
             async for raw in ws:
                 msg = _message(raw)
+                if msg.get("type") == "event":
+                    await self._dispatch_event(msg)
+                    continue
                 reply_id = msg.get("id")
                 if type(reply_id) is not int:
                     continue
@@ -236,6 +247,46 @@ class Bridge:
             except Exception:  # noqa: BLE001
                 return
 
+    async def _dispatch_event(self, msg: dict[str, Any]) -> None:
+        handler = self.on_event
+        if handler is None:
+            return
+        try:
+            res = handler(msg)
+            if _pyinspect.isawaitable(res):
+                await res
+        except Exception:  # noqa: BLE001
+            log.exception("Chrome extension event handler failed for event=%s", msg.get("event"))
+
+    def set_recording(self, active: bool, events: int = 0) -> None:
+        """Broadcast workflow recording state to Chrome for the Web Workflow Teach Bar."""
+        payload = {"active": bool(active), "events": max(0, int(events))}
+        self._recording_state = payload
+        ws = self.ws
+        if ws is None:
+            return
+        msg = json.dumps({"type": "recording", **payload})
+
+        async def _send() -> None:
+            try:
+                if self.ws is ws:
+                    await ws.send(msg)
+            except Exception:  # noqa: BLE001
+                pass
+
+        loop = bus.loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None and (loop is None or running is loop):
+            running.create_task(_send())
+        elif loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(lambda: loop.create_task(_send()))
+            except RuntimeError:
+                pass
+
     async def serve(self) -> None:
         ensure_bridge_pairing()
         async with serve(self._handler, "127.0.0.1", settings.bridge_port,
@@ -256,6 +307,8 @@ class Bridge:
             reply = await asyncio.wait_for(fut, timeout)
         finally:
             self.pending.pop(msg_id, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
         if not reply.get("ok"):
             raise RuntimeError(reply.get("error") or "Chrome extension error")
         result = reply.get("result")
@@ -290,25 +343,199 @@ async def browser_open(url: str = "", search: str = "", new_tab: bool = True) ->
         await bridge.call("open", url=target, newTab=new_tab)
         return "Opened URL in a new Chrome tab." if new_tab else "Opened URL in the current Chrome tab."
     await asyncio.to_thread(os.startfile, target)
-    return "Asked the default browser to open the URL. No existing tab was controlled by Deskai."
+    return "Asked the default browser to open the URL. No existing tab was controlled by Alpha."
+
+
+CHALLENGE_NOTICE = "This page needs you to sign in or complete a check — tell me when you're ready."
+
+_CHALLENGE_KINDS = frozenset({"captcha", "2fa", "login"})
+_CAPTCHA_RE = re.compile(
+    r"recaptcha|hcaptcha|turnstile|challenges\.cloudflare\.com|arkoselabs|funcaptcha|"
+    r"captcha-delivery|px-captcha|verify\s+you\s+are\s+human|i'?m\s+not\s+a\s+robot|"
+    r"are\s+you\s+a\s+robot|just\s+a\s+moment|attention\s+required.*cloudflare|"
+    r"complete\s+the\s+security\s+check|checking\s+your\s+browser|\bcaptcha\b",
+    re.I,
+)
+_OTP_RE = re.compile(
+    r"\b(otp|2fa|mfa|totp|two[-_\s]?factor|one[-_\s]*time|verification[\s_-]*code|"
+    r"authenticator[\s_-]*code|security[\s_-]*code|sms[\s_-]*code|6[-_\s]?digit\s+code)\b",
+    re.I,
+)
+_LOGIN_WALL_RE = re.compile(
+    r"\b(sign[\s_-]*in|log[\s_-]*in|login|signin|authenticate|sso|oauth|enter\s+your\s+password)\b",
+    re.I,
+)
+
+_PAYMENT_TERMS = re.compile(
+    r"\b(buy|purchase|place\s+order|confirm\s+order|complete\s+purchase|pay(?:ment)?|check\s*out|"
+    r"subscribe|upgrade\s+plan|billing|donate|transfer|wire|send\s+money)\b|"
+    r"credit[\s_-]*card|debit[\s_-]*card|"
+    r"card[\s_-]*(number|no\b|holder|name|security|expir|month|year|code)|"
+    r"\bcc[\s_-]*(number|name|exp|csc)|\b(?:pan|cvc|cvv|csc|iban)\b|expir(?:y|ation)",
+    re.I,
+)
+_PUBLISH_TERMS = re.compile(
+    r"\b(send(?:\s+now)?|publish(?:\s+now)?|post(?:\s+now)?|submit|reply|comment|"
+    r"tweet|share\s+publicly|broadcast|dispatch|confirm)\b",
+    re.I,
+)
+_DESTRUCTIVE_TERMS = re.compile(
+    r"\b(delete|remove|erase|destroy|deactivate|close\s+account|terminate|revoke|"
+    r"purge|permanently|unsubscribe|cancel\s+subscription|wipe|reset)\b",
+    re.I,
+)
+_CREDENTIAL_TERMS = re.compile(
+    r"password|passcode|passwd|secret|api[\s_-]*key|access[\s_-]*token|security[\s_-]*code|"
+    r"\b(?:ssn|pin|passport)\b",
+    re.I,
+)
+_DECLINED = "The user said no. Do not retry; acknowledge briefly."
+
+
+def _clean_display(text: Any, limit: int = 80) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:limit]
+
+
+def _extract_domain(target: dict[str, Any]) -> str:
+    for key in ("origin", "url"):
+        raw = target.get(key)
+        if isinstance(raw, str) and raw.strip():
+            parsed = urlsplit(raw.strip())
+            if parsed.netloc:
+                return parsed.netloc.lower()
+    return ""
+
+
+def detect_challenge(payload: dict[str, Any], *, context: str = "read") -> dict[str, Any] | None:
+    """Detect CAPTCHA, 2FA/OTP, or password login walls from extension signals or page fields."""
+    if not isinstance(payload, dict):
+        return None
+    raw_challenge = payload.get("challenge")
+    if isinstance(raw_challenge, dict) and raw_challenge.get("detected") is True:
+        kind = str(raw_challenge.get("kind") or "").strip().lower()
+        if kind in _CHALLENGE_KINDS:
+            provider = _clean_display(raw_challenge.get("provider") or kind, 40) or kind
+            reason = _clean_display(raw_challenge.get("reason") or f"{kind} check", 120)
+            domain = _extract_domain(raw_challenge) or _extract_domain(payload)
+            return {
+                "detected": True,
+                "kind": kind,
+                "provider": provider,
+                "reason": reason,
+                "domain": domain,
+                "url": str(raw_challenge.get("url") or payload.get("url") or ""),
+            }
+
+    domain = _extract_domain(payload)
+    url = str(payload.get("url") or "")
+    if context == "read":
+        title = str(payload.get("title") or "")
+        text = str(payload.get("text") or "")[:1200]
+        elements = str(payload.get("elements") or "")
+        combined = f"{url}\n{title}\n{text}\n{elements}"
+        if _CAPTCHA_RE.search(f"{url}\n{title}\n{text[:500]}"):
+            return {
+                "detected": True,
+                "kind": "captcha",
+                "provider": "captcha",
+                "reason": "CAPTCHA or human verification check",
+                "domain": domain,
+                "url": url,
+            }
+        if _OTP_RE.search(f"{title}\n{elements}") or (
+            _OTP_RE.search(text[:500]) and "input:" in elements.lower()
+        ):
+            return {
+                "detected": True,
+                "kind": "2fa",
+                "provider": "2fa",
+                "reason": "two-factor or verification code prompt",
+                "domain": domain,
+                "url": url,
+            }
+        if "input:password" in elements.lower() and _LOGIN_WALL_RE.search(combined):
+            return {
+                "detected": True,
+                "kind": "login",
+                "provider": "login",
+                "reason": "password sign-in wall",
+                "domain": domain,
+                "url": url,
+            }
+        return None
+
+    # context == "inspect"
+    autocomplete_tokens = {w for w in str(payload.get("autocomplete") or "").lower().split() if w}
+    label_signals = " ".join(
+        str(payload.get(k) or "") for k in ("label", "signals", "aria_label", "form_context")
+    )
+    if _CAPTCHA_RE.search(label_signals):
+        return {
+            "detected": True,
+            "kind": "captcha",
+            "provider": "captcha",
+            "reason": "CAPTCHA challenge",
+            "domain": domain,
+            "url": url,
+        }
+    if "one-time-code" in autocomplete_tokens or _OTP_RE.search(label_signals):
+        return {
+            "detected": True,
+            "kind": "2fa",
+            "provider": "2fa",
+            "reason": "two-factor or verification code input",
+            "domain": domain,
+            "url": url,
+        }
+    if payload.get("type") == "password" and _LOGIN_WALL_RE.search(
+        f"{url} {payload.get('form_context', '')} {label_signals}"
+    ):
+        return {
+            "detected": True,
+            "kind": "login",
+            "provider": "login",
+            "reason": "password sign-in wall",
+            "domain": domain,
+            "url": url,
+        }
+    return None
+
+
+async def _notify_challenge(challenge: dict[str, Any]) -> str:
+    handler = bridge.on_challenge
+    if handler is not None:
+        try:
+            res = handler(challenge)
+            if _pyinspect.isawaitable(res):
+                await res
+        except Exception:  # noqa: BLE001
+            log.exception("Browser challenge handler failed")
+    reason = challenge.get("reason") or "verification check"
+    domain = challenge.get("domain") or ""
+    where = f" on {domain}" if domain else ""
+    return (
+        f"[CHALLENGE DETECTED — PAUSED] Detected a {reason}{where}. "
+        f"Never attempt to solve or bypass CAPTCHAs, 2FA, or login walls. "
+        f"The user has been notified: \"{CHALLENGE_NOTICE}\" "
+        f"Pause browser automation now and wait for the user."
+    )
 
 
 @tool("browser_read", "Read the current tab of the user's Chrome: title, visible text and "
       "numbered clickable elements.", {"max_chars": S("Text budget, default 4000", "integer")}, rung=1, group="browser")
 async def browser_read(max_chars: int = 4000) -> Result:
     r = await bridge.call("read", maxChars=max_chars)
+    challenge = detect_challenge(r, context="read")
+    if challenge:
+        notice = await _notify_challenge(challenge)
+        return Result(
+            f"{notice}\n\nURL: {r.get('url')}\nTitle: {r.get('title')}",
+            untrusted=True,
+        )
     return Result(f"URL: {r.get('url')}\nTitle: {r.get('title')}\n\nText:\n{r.get('text')}\n\n"
                   f"Elements:\n{r.get('elements')}", untrusted=True)
-
-
-_CLICK_TERMS = re.compile(
-    r"\b(buy|purchase|place\s+order|pay(?:ment)?|check\s*out|send|submit|delete|confirm|remove|transfer)\b", re.I)
-_SENSITIVE_TERMS = re.compile(
-    r"password|passcode|passwd|credit[\s_-]*card|debit[\s_-]*card|"
-    r"card[\s_-]*(number|no\b|holder|name|security|expir|month|year|code)|"
-    r"\bcc[\s_-]*(number|name|exp|csc)|\b(?:pan|cvc|cvv|csc|iban)\b|"
-    r"security[\s_-]*code|payment|expir(?:y|ation)", re.I)
-_DECLINED = "The user said no. Do not retry; acknowledge briefly."
 
 
 async def _inspect(action: str, element: int | None, match: str) -> dict:
@@ -325,23 +552,70 @@ async def _inspect(action: str, element: int | None, match: str) -> dict:
     return target
 
 
+def classify_press_guard(target: dict[str, Any], action: str = "click") -> dict[str, Any]:
+    """Classify interactive browser elements for Press Guard high-risk confirmation."""
+    label = _clean_display(target.get("label")) or (
+        "unlabeled field" if action == "type" else "unlabeled control"
+    )
+    domain = _extract_domain(target)
+    autocomplete_tokens = {w for w in str(target.get("autocomplete") or "").lower().split() if w}
+    combined = " ".join(
+        str(target.get(k) or "")
+        for k in ("label", "signals", "aria_label", "role", "form_context", "href")
+    )
+    categories: list[str] = []
+
+    if (
+        any(tok.startswith("cc-") or tok in {"transaction-amount", "transaction-currency"}
+            for tok in autocomplete_tokens)
+        or bool(_PAYMENT_TERMS.search(combined))
+    ):
+        categories.append("payment/checkout")
+
+    if (
+        target.get("type") == "password"
+        or any(tok in {"current-password", "new-password", "one-time-code"} for tok in autocomplete_tokens)
+        or bool(_CREDENTIAL_TERMS.search(combined))
+    ):
+        categories.append("password/sensitive field")
+
+    if target.get("type") == "reset" or bool(_DESTRUCTIVE_TERMS.search(combined)):
+        categories.append("destructive/delete action")
+
+    if action == "click" and (
+        target.get("submits")
+        or target.get("type") in {"submit", "image"}
+        or bool(_PUBLISH_TERMS.search(combined))
+    ):
+        categories.append("send/publish/submit")
+
+    if target.get("uncertain"):
+        categories.append("unlabeled or uncertain target")
+
+    high_risk = bool(categories)
+    reason = ", ".join(categories)
+    return {
+        "high_risk": high_risk,
+        "categories": categories,
+        "reason": reason,
+        "label": label,
+        "domain": domain,
+    }
+
+
 def _risky_click(target: dict) -> bool:
-    return (target["submits"] or target["uncertain"] or target["type"] in {"submit", "image", "reset"}
-            or bool(_CLICK_TERMS.search(f"{target['label']} {target['signals']}")))
+    return classify_press_guard(target, "click")["high_risk"]
 
 
 def _sensitive(target: dict) -> bool:
-    return (target["uncertain"] or target["type"] == "password"
-            or any(word.startswith("cc-") or word in {"current-password", "new-password", "one-time-code",
-                                                       "transaction-amount", "transaction-currency"}
-                   for word in target["autocomplete"].lower().split())
-            or bool(_SENSITIVE_TERMS.search(f"{target['label']} {target['signals']}")))
+    guard = classify_press_guard(target, "type")
+    return guard["high_risk"]
 
 
-async def _confirm(question: str) -> bool:
+async def _confirm(question: str, approval: ApprovalScope | None = None) -> bool:
     if bridge.confirm is None:
         raise RuntimeError("Browser confirmation is unavailable; no action was taken.")
-    return await bridge.confirm(question) is True
+    return (await bridge.confirm(question, approval=approval) if approval else await bridge.confirm(question)) is True
 
 
 @tool("browser_click", "Click an element in the current Chrome tab by its number from browser_read, "
@@ -350,9 +624,20 @@ async def _confirm(question: str) -> bool:
       rung=1, drives_ui=True, group="browser")
 async def browser_click(element: int | None = None, text: str = "") -> Result | str:
     target = await _inspect("click", element, text)
-    # Even an ordinary control can have side effects through page event handlers.
-    warning = " It may submit a form or make an irreversible change." if _risky_click(target) else ""
-    if not await _confirm(f"Click the inspected browser control?{warning}"):
+    challenge = detect_challenge(target, context="inspect")
+    if challenge:
+        return Result(await _notify_challenge(challenge), untrusted=True)
+    guard = classify_press_guard(target, "click")
+    where = f" on {guard['domain']}" if guard["domain"] else ""
+    if guard["high_risk"]:
+        question = (
+            f"Click '{guard['label']}'{where}? "
+            f"({guard['reason']} — it may submit a form or make an irreversible change.)"
+        )
+    else:
+        question = f"Click '{guard['label']}'{where}?"
+    # High-risk clicks (and clicks generally) never bypass confirmation via standing approval.
+    if not await _confirm(question):
         return _DECLINED
     r = await bridge.call("click", ticket=target["ticket"])
     return Result(f"Clicked the inspected control: {r.get('clicked')}.", untrusted=True)
@@ -364,14 +649,23 @@ async def browser_click(element: int | None = None, text: str = "") -> Result | 
        "text": S("Text to type"), "submit": S("Submit after typing", "boolean")},
       ["text"], rung=1, drives_ui=True, group="browser")
 async def browser_type(text: str, element: int | None = None, label: str = "",
-                       submit: bool = False) -> str:
+                       submit: bool = False) -> Result | str:
     if type(submit) is not bool or not isinstance(text, str):
         raise ValueError("Browser type requires text and a boolean submit flag.")
     target = await _inspect("type", element, label)
-    sensitive = _sensitive(target)
+    challenge = detect_challenge(target, context="inspect")
+    if challenge:
+        return Result(await _notify_challenge(challenge), untrusted=True)
+    guard = classify_press_guard(target, "type")
+    sensitive = guard["high_risk"]
+    where = f" on {guard['domain']}" if guard["domain"] else ""
     action = "enter potentially sensitive information" if sensitive else "enter text"
     suffix = " and request form submission" if submit else ""
-    if not await _confirm(f"Allow Deskai to {action}{suffix} in the inspected browser field?"):
+    detail = f" ({guard['reason']})" if sensitive else ""
+    origin = target.get("origin")
+    approval = domain_approval(origin) if isinstance(origin, str) and not sensitive and not submit else None
+    question = f"Allow Alpha to {action}{suffix} into '{guard['label']}'{where}{detail}?"
+    if not await _confirm(question, approval):
         return _DECLINED
     await bridge.call("type", ticket=target["ticket"], text=text, submit=submit)
     return "Typed and requested form submission; check the page for the outcome." if submit else "Typed into the field."

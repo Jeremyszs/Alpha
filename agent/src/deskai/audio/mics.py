@@ -39,7 +39,13 @@ def find_input(hint: str = "") -> int | None:
 
 
 def device_name(index: int | None) -> str:
-    return sd.query_devices(index if index is not None else sd.default.device[0])["name"]
+    idx = index if index is not None else sd.default.device[0]
+    if idx is None or idx < 0:
+        return "none"
+    try:
+        return sd.query_devices(idx)["name"]
+    except Exception:  # noqa: BLE001
+        return "none"
 
 
 @dataclass
@@ -52,11 +58,20 @@ class Endpoint:
 def endpoint_for(name: str) -> Endpoint | None:
     """Windows mute/volume for the capture endpoint whose name starts like `name`.
     MME truncates names to 31 characters, so match on the prefix."""
+    if not name or name == "none":
+        return None
     try:
         from pycaw.pycaw import AudioUtilities
         from pycaw.constants import AudioDeviceState
     except ImportError:
         return None
+    com_init = False
+    try:
+        import pythoncom
+        pythoncom.CoInitialize()
+        com_init = True
+    except Exception:  # noqa: BLE001
+        pass
     prefix = name.strip().lower()[:28]
     try:
         for d in AudioUtilities.GetAllDevices():
@@ -69,6 +84,13 @@ def endpoint_for(name: str) -> Endpoint | None:
             return Endpoint(fname, bool(vol.GetMute()), float(vol.GetMasterVolumeLevelScalar()))
     except Exception as exc:  # noqa: BLE001 - diagnostics must never break startup
         log.debug("endpoint lookup failed: %s", exc)
+    finally:
+        if com_init:
+            try:
+                import pythoncom
+                pythoncom.CoUninitialize()
+            except Exception:  # noqa: BLE001
+                pass
     return None
 
 

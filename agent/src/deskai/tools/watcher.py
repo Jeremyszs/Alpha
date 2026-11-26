@@ -22,7 +22,9 @@ import mss
 from PIL import Image, ImageChops, ImageStat
 import win32gui
 
+from ..awake import display_awake
 from ..bus import bus
+from ..processes import registry as process_registry
 from . import desktop, uia
 from .base import COM_POOL, Result, S, tool
 
@@ -140,7 +142,7 @@ def _collect_window_text_com(hwnd: int) -> str:
 def _capture_window_snapshot(hwnd: int) -> Image.Image | None:
     """Capture a lightweight downscaled RGB snapshot of the target window rect."""
     try:
-        if win32gui.IsIconic(hwnd):
+        if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
             return None
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
     except Exception:  # noqa: BLE001
@@ -219,8 +221,10 @@ class WindowWatcher:
     def _emit_status(self) -> None:
         jobs = list(self._jobs.values())
         if not jobs:
+            display_awake.release("watcher")
             bus.watching(False, count=0, label="", mode="")
             return
+        display_awake.acquire("watcher")
         if len(jobs) == 1:
             label = jobs[0].short_label()
             mode = jobs[0].mode
@@ -285,6 +289,19 @@ class WindowWatcher:
             started_at=time.monotonic(),
         )
         self._jobs[job.id] = job
+        proc_id = f"watch-{job.id}"
+        cond_detail = f"{norm_mode}: {cond}" if cond else f"{norm_mode} (every {poll_s:g}s)"
+        process_registry.register(
+            "watcher",
+            job.short_label(),
+            detail=cond_detail,
+            stop_fn=lambda jid=job.id: self.stop(jid),
+            proc_id=proc_id,
+        )
+        process_registry.append_output(
+            proc_id,
+            f"Watching '{title}' ({cond_detail}, timeout {timeout_m:g}m).",
+        )
         job.task = asyncio.create_task(self._run_job(job), name=f"watcher-{job.id}")
         self._emit_status()
         log.info(
@@ -299,6 +316,7 @@ class WindowWatcher:
             return None
         if job.task is not None and not job.task.done():
             job.task.cancel()
+        process_registry.finish(f"watch-{job_id}", "stopped", note="Watcher stopped.")
         return job
 
     def stop(self, window: str = "") -> list[_WatchJob]:
@@ -329,6 +347,7 @@ class WindowWatcher:
 
     async def _run_job(self, job: _WatchJob) -> None:
         loop = asyncio.get_running_loop()
+        proc_id = f"watch-{job.id}"
         deadline = job.started_at + (job.timeout_minutes * 60.0)
         pattern = _compile_condition(job.condition) if job.mode == "text_match" else None
         prev_img: Image.Image | None = None
@@ -340,6 +359,7 @@ class WindowWatcher:
                     self._jobs.pop(job.id, None)
                     self._emit_status()
                     detail = f"{job.window_title} closed while I was watching it."
+                    process_registry.finish(proc_id, "completed", note=detail)
                     await self._notify({
                         "status": "closed",
                         "id": job.id,
@@ -357,12 +377,13 @@ class WindowWatcher:
                 if job.mode == "text_match":
                     assert pattern is not None
                     text = await loop.run_in_executor(COM_POOL, _collect_window_text_com, job.hwnd)
-                    m = pattern.search(text or "")
+                    m = await asyncio.to_thread(pattern.search, text or "")
                     if m is not None:
                         matched = m.group(0).strip()
                         self._jobs.pop(job.id, None)
                         self._emit_status()
                         detail = f"{job.window_title} matched “{matched}”."
+                        process_registry.finish(proc_id, "completed", note=detail)
                         spoken = f"Heads up: {job.window_title} now shows {matched}."
                         await self._notify({
                             "status": "matched",
@@ -392,6 +413,7 @@ class WindowWatcher:
                             self._emit_status()
                             cond_note = f" ({job.condition})" if job.condition else ""
                             detail = f"{job.window_title} has stabilized{cond_note}."
+                            process_registry.finish(proc_id, "completed", note=detail)
                             spoken = (
                                 f"{job.window_title} looks done — {job.condition}."
                                 if job.condition
@@ -416,6 +438,7 @@ class WindowWatcher:
                     mins = round(job.timeout_minutes, 1)
                     mins_str = f"{int(mins)}" if mins == int(mins) else f"{mins}"
                     detail = f"Timed out watching {job.window_title} after {mins_str} minute(s)."
+                    process_registry.finish(proc_id, "completed", note=detail)
                     spoken = f"I stopped watching {job.window_title} because it timed out."
                     await self._notify({
                         "status": "timeout",
@@ -433,12 +456,14 @@ class WindowWatcher:
         except asyncio.CancelledError:
             self._jobs.pop(job.id, None)
             self._emit_status()
+            process_registry.finish(proc_id, "stopped", note="Watcher cancelled.")
             raise
         except Exception as exc:  # noqa: BLE001
             log.exception("watch %s failed", job.id)
             self._jobs.pop(job.id, None)
             self._emit_status()
             detail = f"Stopped watching {job.window_title}: {exc}"
+            process_registry.finish(proc_id, "failed", note=detail)
             await self._notify({
                 "status": "error",
                 "id": job.id,

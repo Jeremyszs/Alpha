@@ -17,7 +17,10 @@ from .base import REGISTRY, Result, S, invoke, tool
 
 
 def _slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if not slug:
+        raise ValueError(f"Name {name!r} must contain at least one ASCII letter or digit.")
+    return slug
 
 
 def escape_untrusted(text: str) -> str:
@@ -119,6 +122,11 @@ def save_skill(name: str, description: str, steps: list[dict[str, Any]],
         raise ValueError("Skill parameters must be a list of strings.")
     if not isinstance(description, str):
         raise ValueError("Skill description must be a string.")
+    if not isinstance(steps, list) or not all(
+        isinstance(s, dict) and isinstance(s.get("tool"), str) and isinstance(s.get("args", {}), dict)
+        for s in steps
+    ):
+        raise ValueError("Skill steps must be a list of {tool: str, args: dict} objects.")
     unknown = [s.get("tool") for s in steps if s.get("tool") not in REGISTRY]
     if unknown:
         raise ValueError(f"Unknown tools in steps: {unknown}")

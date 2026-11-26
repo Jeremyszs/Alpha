@@ -111,8 +111,9 @@ def capture(monitor: str = "active") -> tuple[str, dict]:
     return _encode_png(img), geo
 
 
-def to_screen(x: float, y: float) -> tuple[int, int]:
-    return (round(_last["left"] + x / _last["scale"]), round(_last["top"] + y / _last["scale"]))
+def to_screen(x: float, y: float, geo: dict | None = None) -> tuple[int, int]:
+    g = geo or _last
+    return (round(g["left"] + x / g["scale"]), round(g["top"] + y / g["scale"]))
 
 
 def screen_to_image(sx: float, sy: float, geo: dict | None = None) -> tuple[float, float]:
@@ -220,10 +221,13 @@ async def vision_click(target: str, button: str = "left", double: bool = False, 
         'Reply with JSON only: {"x": <int>, "y": <int>} for the center of it, '
         'or {"x": null, "y": null} if it is not visible.'))
     m = re.search(r"\{.*?\}", answer, re.S)
-    data = json.loads(m.group(0)) if m else {}
-    if data.get("x") is None:
+    try:
+        data = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        data = {}
+    if not isinstance(data, dict) or data.get("x") is None or data.get("y") is None:
         return f"Could not see '{target}' on screen."
-    sx, sy = to_screen(float(data["x"]), float(data["y"]))
+    sx, sy = to_screen(float(data["x"]), float(data["y"]), geo=geo)
     await asyncio.to_thread(_click, sx, sy, button, double)
     return f"Clicked '{target}' at screen ({sx}, {sy})."
 

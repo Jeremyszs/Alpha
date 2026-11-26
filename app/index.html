@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Deskai</title>
+    <title>Alpha</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
@@ -33,23 +33,30 @@
         <div class="panel-card" id="panel-card" aria-hidden="true"></div>
 
         <div class="panel" id="panel" data-state="idle" role="status" aria-live="polite">
-          <div class="p-head"><b id="p-name">Deskai</b><span id="p-state"></span></div>
+          <div class="p-head"><span class="p-brand"><canvas class="p-mascot" id="p-mascot" width="84" height="84" aria-hidden="true"></canvas><b id="p-name">Alpha</b></span><span class="p-mode" id="p-mode" hidden></span><span id="p-state"></span></div>
           <canvas class="wave" id="wave" width="268" height="30" aria-hidden="true"></canvas>
           <p class="p-line" id="line"></p>
           <p class="p-sub" id="progress"></p>
+          <div class="p-queue" id="queue-row" hidden>
+            <span class="queue-pill" id="queue-pill"></span>
+            <button class="queue-clear" id="queue-clear" type="button" tabindex="-1" aria-label="Clear queued commands" title="Clear queued commands">Clear</button>
+          </div>
           <div class="p-ask" id="ask">
             <p class="p-hint">Say <b>Yes</b> or <b>No</b></p>
+            <div class="p-actions" id="confirm-actions" role="group" aria-label="Answer Alpha" hidden>
+              <button class="dock-action" type="button" data-decision="yes" tabindex="-1">Yes</button>
+              <button class="dock-action" type="button" data-decision="no" tabindex="-1">No</button>
+              <button class="dock-action" type="button" data-decision="always" tabindex="-1" aria-describedby="confirm-target" hidden>Always allow</button>
+              <p class="p-target" id="confirm-target" hidden></p>
+            </div>
           </div>
         </div>
 
-        <button class="seat" id="seat-main" type="button" data-state="idle" aria-label="Deskai" aria-expanded="false"></button>
-        <button class="seat quiet" id="seat-stop" type="button" aria-label="Stop what Deskai is doing" title="Stop">
-          <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>
-        </button>
-        <button class="seat quiet" id="seat-settings" type="button" aria-label="Open Deskai settings" title="Settings">
-          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2.1 1.2M17.7 15.3l2.1 1.2M4.2 16.5l2.1-1.2M17.7 8.7l2.1-1.2"/></svg>
-        </button>
+        <button class="seat" id="seat-main" type="button" data-state="idle" aria-label="Alpha" aria-expanded="false"></button>
+        <button class="seat quiet" id="seat-stop" type="button" aria-label="Stop what Alpha is doing" title="Stop"></button>
+        <button class="seat quiet" id="seat-settings" type="button" aria-label="Open Alpha settings" title="Settings"></button>
       </div>
+      <section class="shelf" id="shelf" aria-label="Background results" hidden></section>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

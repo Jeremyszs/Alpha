@@ -139,6 +139,11 @@ _WATCH_RE = re.compile(
     r"wait until|wait for|finishes|finish|stabilize|stabilizes)\b",
     re.I,
 )
+_VAULT_RE = re.compile(
+    r"\b(password|passwords|passcode|secret|secrets|credential|credentials|vault|"
+    r"1password|bitwarden|proton\s*pass|login|log\s*in|sign\s*in|autofill|fill\s+my)\b",
+    re.I,
+)
 
 
 def _recent_tool_names(history: list[dict[str, Any]], turns: int = 3) -> set[str]:
@@ -201,6 +206,8 @@ def select_tools(
                 groups.add("vision")
         if _LEARNING_RE.search(cmd) or _SCHEDULE_RE.search(cmd) or _WATCH_RE.search(cmd):
             groups.add("learning")
+        if _VAULT_RE.search(cmd):
+            groups.add("vault")
         if re.search(r"\bmcp\b", cmd, re.I):
             groups.add("mcp")
 

@@ -1,6 +1,10 @@
+import { CornerDownLeft, iconSvg } from "./icons";
 import { initUiPrefs } from "./ui-prefs";
 
 void initUiPrefs();
+
+const hintKbd = document.querySelector("#hint kbd");
+if (hintKbd) hintKbd.innerHTML = iconSvg(CornerDownLeft);
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const form = document.getElementById("form") as HTMLFormElement;

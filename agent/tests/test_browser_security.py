@@ -114,7 +114,7 @@ class BrowserSecurityTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_indexed_close_has_no_unpaired_fallback(self):
         with patch.object(browser, "bridge", browser.Bridge()):
-            with self.assertRaisesRegex(RuntimeError, "needs the Deskai Bridge"):
+            with self.assertRaisesRegex(RuntimeError, "needs the Alpha Bridge"):
                 await browser.browser_tabs("close", index=0)
 
     async def test_indexed_close_requires_confirmation_when_paired(self):

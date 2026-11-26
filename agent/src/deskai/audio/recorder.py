@@ -36,10 +36,11 @@ class Recorder:
         # called from the audio thread with each block's RMS (barge-in detection)
         self.on_block: Callable[[float], None] | None = None
         self._lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._recording = False
         self._frames: list[np.ndarray] = []
         self._ring: deque[np.ndarray] = deque(maxlen=int(RATE / BLOCK))  # last ~1 s
-        self._segments: queue.Queue[np.ndarray] = queue.Queue()
+        self._segments: queue.Queue[np.ndarray] = queue.Queue(maxsize=4)
         self._stream: sd.InputStream | None = None
         self._last_level_emit = 0.0
         self.noise = 0.004  # running estimate of the room's noise floor
@@ -56,18 +57,23 @@ class Recorder:
         self._in_speech = False
         self._silent_blocks = 0
 
-    def open(self) -> None:
+    def _open_locked(self) -> None:
         if self._stream is None:
             self._stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
                                           blocksize=BLOCK, callback=self._callback,
                                           device=self.device)
             self._stream.start()
 
+    def open(self) -> None:
+        with self._stream_lock:
+            self._open_locked()
+
     def close(self) -> None:
-        if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
-            self._stream = None
+        with self._stream_lock:
+            if self._stream is not None:
+                self._stream.stop()
+                self._stream.close()
+                self._stream = None
 
     def speaking_threshold(self) -> float:
         return max(0.008, self.noise * 3.5)
@@ -82,18 +88,19 @@ class Recorder:
 
     def ensure_open(self) -> bool:
         """Reopen the input stream if it died. Returns True when it had to."""
-        s = self._stream
-        if s is not None and s.active:
-            return False
-        log.warning("microphone stream was not active; reopening")
-        try:
-            if s is not None:
-                s.close()
-        except Exception:
-            pass
-        self._stream = None
-        self.open()
-        return True
+        with self._stream_lock:
+            s = self._stream
+            if s is not None and s.active:
+                return False
+            log.warning("microphone stream was not active; reopening")
+            try:
+                if s is not None:
+                    s.close()
+            except Exception:
+                pass
+            self._stream = None
+            self._open_locked()
+            return True
 
     def _process(self, indata) -> None:
         block = indata[:, 0].copy()
@@ -163,7 +170,17 @@ class Recorder:
             self._in_speech = False
             self._speech = []
             if len(clip) > RATE * 0.4:
-                self._segments.put(clip)
+                try:
+                    self._segments.put_nowait(clip)
+                except queue.Full:
+                    try:
+                        self._segments.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        self._segments.put_nowait(clip)
+                    except queue.Full:
+                        pass
 
     # -- push to talk -------------------------------------------------------
     def start(self) -> None:

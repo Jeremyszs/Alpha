@@ -165,20 +165,30 @@ class _AudioStream:
 
 
 class _Sapi:
-    """Windows built-in voice, used when nothing else loads."""
+    """Windows built-in voice, used when nothing else loads.
+
+    COM STA objects must be created and used on the same thread, so the
+    underlying ``SAPI.SpVoice`` is initialized lazily on the player thread.
+    """
 
     def __init__(self) -> None:
-        import pythoncom
-        import win32com.client
+        self.voice = None
 
-        pythoncom.CoInitialize()
-        self.voice = win32com.client.Dispatch("SAPI.SpVoice")
+    def _ensure(self):
+        if self.voice is None:
+            import pythoncom
+            import win32com.client
+
+            pythoncom.CoInitialize()
+            self.voice = win32com.client.Dispatch("SAPI.SpVoice")
+        return self.voice
 
     def speak(self, text: str, cancelled: threading.Event) -> None:
-        self.voice.Speak(text, 1)  # async
-        while not self.voice.WaitUntilDone(50):
+        voice = self._ensure()
+        voice.Speak(text, 1)  # async
+        while not voice.WaitUntilDone(50):
             if cancelled.is_set():
-                self.voice.Speak("", 3)  # purge
+                voice.Speak("", 3)  # purge
                 return
 
 
@@ -191,6 +201,7 @@ class Speaker:
         self._ready: queue.Queue[tuple[int, str, _AudioStream]] = queue.Queue()
         self._pool = ThreadPoolExecutor(2, thread_name_prefix="tts-render")
         self._lock = threading.Lock()
+        self._local_lock = threading.Lock()
         self._gen = 0  # bumped by stop(); sentences from older generations are dropped
         self._pending = 0
         self._cancel = threading.Event()
@@ -249,6 +260,24 @@ class Speaker:
             return f"cloud ({settings.tts_model}, voice {settings.tts_voice})"
         return type(self._local).__name__.strip("_").lower()
 
+    def apply_voice_change(self) -> None:
+        """Clear cached utterances and reload local Piper if the active profile changed voices."""
+        self._cache.clear()
+        if not settings.cloud_tts and settings.tts_engine == "piper":
+            def _reload() -> None:
+                try:
+                    new_local = _Piper()
+                    lock = getattr(self, "_local_lock", None)
+                    if lock is not None:
+                        with lock:
+                            self._local = new_local
+                    else:
+                        self._local = new_local
+                    log.info("voice reloaded for profile: %s", self.engine_name)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not reload piper voice %s (%s)", settings.piper_voice, exc)
+            threading.Thread(target=_reload, daemon=True, name="tts-reload").start()
+
     # -- engines ------------------------------------------------------------
     def _load(self) -> None:
         if settings.cloud_tts:
@@ -256,6 +285,10 @@ class Speaker:
                 self._cloud = _Cloud()
             except Exception as exc:  # noqa: BLE001
                 log.warning("cloud voice unavailable (%s); using the local voice", exc)
+        if settings.tts_engine == "none" and not settings.cloud_tts:
+            log.info("voice: disabled")
+            self._loaded.set()
+            return
         if settings.tts_engine in ("piper", "none"):
             try:
                 self._local = _Piper()
@@ -283,8 +316,12 @@ class Speaker:
             except Exception as exc:  # noqa: BLE001 - fall back to the local voice for this sentence
                 self._cloud_failures += 1
                 log.warning("cloud voice failed (%s); speaking locally", _short(exc))
-        if isinstance(self._local, _Sapi):
+        if isinstance(self._local, _Sapi) or self._local is None:
             return None
+        lock = getattr(self, "_local_lock", None)
+        if lock is not None:
+            with lock:
+                return self._local.synth(text), self._local.rate
         return self._local.synth(text), self._local.rate
 
     def _produce(self, text: str, stream: _AudioStream) -> None:
@@ -319,7 +356,13 @@ class Speaker:
                 stream.queue.put(_SAPI_FALLBACK)
                 return
             if self._local is not None:
-                stream.queue.put((self._local.synth(text), self._local.rate))
+                lock = getattr(self, "_local_lock", None)
+                if lock is not None:
+                    with lock:
+                        audio = self._local.synth(text)
+                else:
+                    audio = self._local.synth(text)
+                stream.queue.put((audio, self._local.rate))
         except Exception:  # noqa: BLE001
             log.exception("tts render failed")
         finally:
@@ -446,7 +489,7 @@ class Speaker:
 
 def _short(exc: Exception) -> str:
     """First line of a provider error, with a hint for the usual mistakes."""
-    msg = str(exc).strip().splitlines()[0][:220]
+    msg = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:220]
     low = msg.lower()
     if "speaker voice" in low or ("voice" in low and "not" in low):
         msg += " (set DESKAI_TTS_VOICE to a voice this model has, e.g. Kore or Puck for Gemini)"

@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Deskai Settings</title>
+    <title>Alpha Settings</title>
+    <link rel="icon" type="image/png" href="/app-icon.png" />
     <link rel="stylesheet" href="/src/settings.css" />
   </head>
   <body>
@@ -12,7 +13,16 @@
         <ul class="nav" id="nav"></ul>
         <p class="status" id="status"><span class="dot"></span><span id="status-text">Connecting…</span></p>
       </nav>
-      <main class="content" id="content" tabindex="-1"></main>
+      <main class="content" id="content" tabindex="-1">
+        <div class="page safety-panel" id="confirmation-panel">
+          <h2 class="group-title" id="confirmation-title" hidden>Pending confirmation</h2>
+          <div class="group safety-confirmation" aria-labelledby="confirmation-title">
+            <p id="confirmation-question" role="status"></p>
+            <div id="confirmation-actions"></div>
+          </div>
+        </div>
+        <div id="settings-page"></div>
+      </main>
     </div>
 
     <div class="savebar" id="savebar" role="region" aria-label="Unsaved changes">

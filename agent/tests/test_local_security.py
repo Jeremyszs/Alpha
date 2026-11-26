@@ -119,6 +119,7 @@ class FileSecurityTests(unittest.TestCase):
         self.outside = self.root / "approved-other"
         self.outside.mkdir()
         self.enterContext(patch.object(_config.settings, "allowlist", [self.allowed]))
+        self.enterContext(patch.object(system, "TRASH_DIR", self.root / "trash"))
         safety.UNDO.clear()
         self.addCleanup(safety.UNDO.clear)
 

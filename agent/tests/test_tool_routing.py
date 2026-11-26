@@ -17,6 +17,7 @@ VALID_GROUPS = {
     "marks",
     "learning",
     "mcp",
+    "vault",
 }
 
 

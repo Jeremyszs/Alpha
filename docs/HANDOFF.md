@@ -497,3 +497,515 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md` (the only remaining `Not Started` phase).
+
+---
+
+## 2026-11-25 — Phase 12: Dock Confirmations, Standing Approvals & Result Shelf
+
+### Status
+- `Done` (implementation and automated verification complete; live hardware smoke test deferred).
+
+### Done
+- `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`: prompt IDs tie the first valid voice or UI reply to its own confirmation. Stale replies are ignored, timeout declines, and failed rule writes do not approve an action. Reminders, watcher results and scheduled completions emit shelf items; scheduled completions attach Undo when available.
+- `agent/src/deskai/safety.py`, `agent/src/deskai/tools/system.py`: atomic approval storage, exact matching, and protection against ordinary file tools modifying the approval store. Settings supports revocation of one or all rules. Shell commands and deletes always ask in this implementation.
+- `agent/src/deskai/tools/browser.py`, `extension/background.js`: domain rules cover ordinary, non-submitting typing only, bound to the exact inspected HTTP(S) origin. Clicks, sensitive fields and explicit form submission still ask. Reload the unpacked extension to enable origin-scoped approvals.
+- `agent/src/deskai/tools/scheduler.py`: workflow scheduling still requires confirmation when a workflow argument overrides a nominal reminder kind. Eligible workflow rules bind the workflow revision and exact schedule; downstream execution retains its own confirmation gates.
+- `app/index.html`, `app/src/main.ts`, `app/src/styles.css`: non-activating dock reply buttons and a three-item result shelf with hover pause, dismissal and Undo. Card-specific hit regions preserve click-through in the gaps. Black surfaces match the dock, and the blue outline singles out one-time Yes without emphasizing persistence.
+- `app/settings.html`, `app/src/settings.ts`, `app/src/settings.css`: keyboard-accessible pending confirmations and a Privacy & Safety approval list with refresh, individual revoke, and bulk revoke.
+- `agent/tests/test_approvals.py`, `agent/tests/test_local_security.py`: tested matching, revocation, failure, cancellation, stale replies, browser scope, and shelf payloads; isolated security-test trash artifacts in the test temporary directory.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: PASS (109 passed, 2 skipped, 111 total).
+- `cd app; npx tsc --noEmit`: PASS.
+- `cd app; npm run build`: PASS.
+- `cargo check --manifest-path app/src-tauri/Cargo.toml`: PASS (Rust changes were present at start; none made in this phase).
+- `node --check extension/background.js`: PASS.
+- Mocked Chromium Settings checks passed: keyboard replies and focus, remote clearing, failed-save recovery, single/bulk revocation, and layout at 200% zoom.
+
+### Missed / Deferred
+- Live Windows WebView2 focus/click-through, physical microphone confirmations, and the paired Chrome extension still need a hardware smoke test. The dock remains pointer-operated by design; use voice or the focusable Settings confirmation controls, and Activity for keyboard Undo.
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests remain skipped without Windows symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Smoke-test the dock in Windows with a harmless confirmation, reminder, and reversible scheduled action, then proceed to Phase 13.
+
+
+---
+
+## 2026-11-25 — Phase 13: Sound Cues, Model Presets & Display Awake
+
+### Status
+- `Done` (All Phase 13 deliverables — synthesized sound cues, model presets + local Ollama/LM Studio auto-detection + live `/v1/models` dropdown, Windows display-awake lease guard, Settings UI, and unit tests — implemented and verified.)
+
+### Done
+- **Subtle Sound Cues (`agent/src/deskai/audio/cues.py`, `agent/src/deskai/config.py`, `.env.example`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`):**
+  - Created `SoundCues` synthesizing lightweight (<100ms, 24 kHz float32 mono, smooth attack/decay envelopes) earcons for `listen_start`, `confirm`, `done`, `error`, and `panic` using NumPy and playing non-blocking via a dedicated `sounddevice.OutputStream` thread with 20ms cancel granularity.
+  - Added `DESKAI_SOUND_CUES` (`subtle` | `minimal` | `off`, default `subtle`) and `DESKAI_SOUND_VOLUME` (`0.0..1.0`, default `0.35`) to `config.py` and `.env.example`.
+  - Wired cues into `Agent` (`ptt_down`, `barge_in`, `_wake_listen`, `confirm`, `_command` done/error, and `panic` which cancels any in-flight cue before playing the stop earcon) and added `preview_cue` and live `set_sound_cues` WebSocket handlers.
+- **Model Presets & Local Server Auto-Detection (`agent/src/deskai/probe.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`):**
+  - Added `MODEL_PRESETS` covering OpenAI, Gemini, Anthropic, Grok / xAI, DeepSeek, OpenRouter, Ollama (`http://localhost:11434/v1`), and LM Studio (`http://localhost:1234/v1`).
+  - Implemented stdlib-only (`urllib.request` via `asyncio.to_thread`) `list_models(base_url, api_key)` and concurrent `detect_local_providers()` probing Ollama and LM Studio, wired over `bus.py` via `detect_providers` → `providers` and `list_models` → `models`.
+- **Windows Display-Awake Guard (`agent/src/deskai/awake.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/workflows.py`, `agent/src/deskai/tools/watcher.py`):**
+  - Created thread-safe, lease-keyed `DisplayAwakeGuard` wrapping Windows `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)` with `atexit` registration and `hold(...)` `try/finally` safety.
+  - Acquired leases during active command execution (`agent.py`), workflow demonstration recording (`workflows.py`), and active window watching (`tools/watcher.py`), releasing cleanly on idle, panic (`release_all()`), or shutdown.
+- **Settings UI (`app/src/settings.ts`, `app/src/settings.css`):**
+  - Added **Presets** (cloud provider chips + Ollama/LM Studio detection badges and **Detect** button) and a live `/v1/models` selector dropdown with **Fetch Models** alongside manual `DESKAI_MODEL` text entry in Settings → Model.
+  - Added **Sound cues** (`Subtle` / `Minimal` / `Off`, volume slider, and cue picker + **Preview** button) in Settings → Voice, applying sound cue changes live over WebSocket without requiring a restart.
+- **Tests (`agent/tests/test_cues_and_presets.py`):**
+  - Added 10 unit tests across 4 test classes covering earcon duration/normalization/mode filtering/cancellation, presets + `/v1/models` parsing + local server detection, display-awake lease refcounting/`hold`/`release_all`, and `Agent.on_ui` / `panic()` integration.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (119 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 121 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 555ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live Windows hardware audio playback check of the 5 synthesized earcons and live local Ollama / LM Studio server probe (deterministic logic verified via unit tests).
+
+### Mistakes / Unresolved Issues
+- Initial implementation of `probe.py` imported `httpx` (which is not in `agent/pyproject.toml`); replaced with stdlib `urllib.request` + `asyncio.to_thread` and re-verified all 121 tests pass.
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 14 (Secret Redaction, Usage Telemetry & Diagnostics Export)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 14: Secret Redaction, Usage Telemetry & Diagnostics Export
+
+### Status
+- `Done` (Outbound secret/PII redaction across tool outputs, history, and `deskai.log`, rolling 500-turn token/cache/voice-latency telemetry, scrubbed diagnostics zip export, portable backup export/import, Settings → Activity & About UI, and unit tests all implemented and verified.)
+
+### Done
+- **Outbound Secret & PII Redaction (`agent/src/deskai/safety.py`, `agent/src/deskai/__main__.py`, `agent/src/deskai/agent.py`):**
+  - Implemented `redact_secrets(text, known_secrets=..., include_env=True)` and `collect_env_secrets()` in `safety.py` stripping `sk-*`, `AIza*`, `gh[pousr]_*` / `github_pat_*`, `xox*`, `AKIA*`, `Bearer` tokens, Luhn-valid payment card numbers (13–19 digits), and secret values loaded from settings / `.env` files while leaving non-secret config values untouched.
+  - Added `SecretRedactingFilter` attached to all logging handlers in `__main__.py` so secrets never reach `deskai.log` or stdout.
+  - Applied `redact_secrets` in `Agent._execute`, `Agent._workflow_chat_locked`, and `safety.record_history` before tool outputs (clipboard, files, UIA, browser, shell, MCP) enter LLM context, logs, or `history.jsonl`.
+- **Usage & Latency Telemetry (`agent/src/deskai/telemetry.py`, `agent/src/deskai/config.py`, `agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`):**
+  - Added `TELEMETRY_FILE` (`~/.deskai/telemetry.jsonl`) and `EXPORTS_DIR` (`~/.deskai/exports`) in `config.py`.
+  - Extended `brain.Thought` and `brain.think` with `stream_options={"include_usage": True}` (with automatic fallback for endpoints rejecting `stream_options`) to capture `input_tokens`, `output_tokens`, `cached_tokens` (`prompt_tokens_details.cached_tokens`, `cached_tokens`, `prompt_cache_hit_tokens`), and `ttft_ms`.
+  - Wired per-turn `stt_ms`, `ttft_ms`, `tts_ms`, and token/cache metrics in `Agent._handle_audio`, `Agent._command`, `Agent._think_and_act`, `Agent._speak`, and `Agent._on_tts_start`, persisted atomically in `telemetry.jsonl` (rolling 500 entries) via `telemetry.record_turn` and summarized by `telemetry.summarize_telemetry`.
+- **Diagnostics Export & Portable Backup/Restore (`agent/src/deskai/telemetry.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`):**
+  - Added `telemetry.export_diagnostics(...)` generating a scrubbed zip (`deskai.log`, `config.redacted.json`, `probe.json`, `telemetry_summary.json`) with zero secrets.
+  - Added `telemetry.export_backup(...)` and `telemetry.import_backup(...)` for portable zip/JSON backup & restore of `workflows/`, `memory.json`, `schedules.json`, and `approvals.json` with zip-slip path rejection, schema validation before atomic writes, and live UI refresh broadcasts.
+  - Wired `get_telemetry`, `export_diagnostics`, `export_backup`, and `import_backup` over `bus.py` in `Agent.on_ui`.
+- **Settings UI (`app/src/settings.ts`, `app/src/settings.css`):**
+  - Added a compact **Usage & Latency** summary card (Today / Last 7 days token totals, cache hit rate, average voice latency with STT/TTFT/TTS breakdown) in Settings → Activity.
+  - Added **Diagnostics & Backup** actions (**Export Diagnostics**, **Export Backup**, **Import Backup** with file picker and optional Save Copy download) in Settings → About.
+- **Tests (`agent/tests/test_redaction_telemetry.py`):**
+  - Added 10 unit tests across 4 test classes covering API key/Bearer/Luhn/env redaction, log filtering, 500-entry rolling telemetry & today/7-day/latency aggregation, zero-secret diagnostics zip verification, backup export/import roundtrip & zip-slip rejection, `brain.think` usage/TTFT capture, and `Agent._execute` redaction + `on_ui` handlers.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (129 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 131 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 411ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live end-to-end smoke test in the running Tauri Settings window clicking Export Diagnostics, Export Backup, and Import Backup against a live model endpoint (covered deterministically by unit tests and TypeScript/Vite build checks).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 15 (Visual MCP Server Manager in Settings)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 15: Visual MCP Server Manager in Settings
+
+### Status
+- `Done` (Atomic `mcp.json` CRUD, local stdio + remote HTTP/SSE transport support, live server probing, per-tool `safe` flags with immediate `REGISTRY` updates, WebSocket bus integration, Settings → Integrations (MCP) pane, and unit tests all implemented and verified.)
+
+### Done
+- **MCP Config CRUD, Multi-Transport & Live Probe (`agent/src/deskai/tools/mcpbridge.py`):**
+  - Extended `mcpbridge.py` with thread-safe atomic `.tmp` + `os.replace` read/write of `mcp.json` (`load_config`, `save_config`, `upsert_server` with rename support, `delete_server`, `set_server_enabled`, `set_tool_safe`, `list_servers`, `reload`), preserving extra top-level keys and validating server names, transports (`stdio`, `http`, `sse`), commands, and `http(s)` URLs.
+  - Added remote **Streamable HTTP** (`streamable_http_client` + `create_mcp_http_client(headers=...)`) and **SSE** (`sse_client`) transport support alongside local **stdio** (`StdioServerParameters`).
+  - Added ephemeral `probe_server(name_or_spec, timeout=15.0)` to test saved servers or unsaved drafts and discover tools without leaking connections.
+  - Preserved default-deny confirmation posture (`Tool.risk` asks before running unless explicitly listed in `safe_tools`) and `Result(..., untrusted=True)` wrapping; `set_tool_safe` updates both `mcp.json` and any live registered `REGISTRY[reg_name].risk` immediately.
+- **WebSocket Bus & Agent Handlers (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`):**
+  - Documented and wired `get_mcp_servers`, `mcp_save_server`, `mcp_delete_server`, `mcp_toggle_server`, `mcp_set_tool_safe`, `mcp_probe`, and `mcp_reload` → `mcp_servers`, `mcp_result`, and `mcp_probe_result`, guarded by a serialized `_reload_mcp()` lock.
+- **Settings → Integrations (MCP) Pane (`app/src/icons.ts`, `app/src/settings.ts`, `app/src/settings.css`):**
+  - Exported Lucide `Plug` icon in `app/src/icons.ts` and added the **Integrations** sidebar item in `app/src/settings.ts`.
+  - Built the server list with Connected / Error / Disabled status pills, transport badges, command/URL display, discovered tool counts, enable/disable switch, **Test Connection**, **Edit**, and **Delete** controls.
+  - Built the Add/Edit Server form supporting **Local (stdio)** (`command`, `args`, `env`), **Remote HTTP**, and **Remote SSE** (`url`, `headers`), with inline **Test Connection** probing before saving.
+  - Added expandable per-server discovered tool lists with per-tool **Require confirmation** / **Always safe** segmented toggles.
+- **Tests (`agent/tests/test_mcp_manager.py`):**
+  - Added 6 unit tests across 3 test classes covering atomic `mcp.json` CRUD/validation/rename/delete, multi-transport startup (`connected` / `error` / `disabled`), default confirmation + `untrusted=True` + live `set_tool_safe` flipping, saved & draft `probe_server`, and `Agent.on_ui` WebSocket handlers.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (135 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 137 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 436ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live end-to-end smoke test in the running Tauri Settings window against a real local stdio MCP server and remote HTTP/SSE MCP server (covered deterministically by unit tests and TypeScript/Vite builds).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 16 (Command Queue, Mid-Task Steering & Context Compaction)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 16: Command Queue, Mid-Task Steering & Context Compaction
+
+### Status
+- `Done` (FIFO command queue with `queue`/`steer`/`interrupt` modes, mid-task steering injection preserving completed steps, automatic rolling context compaction into `<session_summary>` with static-prefix cache preservation, dock queue count pill + Clear control, Settings live controls, and 13 unit tests all implemented and verified.)
+
+### Done
+- **Configuration & WebSocket Protocol (`agent/src/deskai/config.py`, `.env.example`, `agent/src/deskai/bus.py`):**
+  - Added `DESKAI_BUSY_MODE` (`queue` | `steer` | `interrupt`, default `queue`), `DESKAI_CONTEXT_LIMIT` (default `32000`, min `4000`), `DESKAI_COMPACT_THRESHOLD` (default `0.60`), `DESKAI_COMPACT_MAX_TURNS` (default `20`), and `DESKAI_COMPACT_KEEP_TURNS` (default `6`) in `config.py` and `.env.example`.
+  - Added `bus.queue(items)` (`{"type": "queue", "count": int, "items": [{"id", "text"}]}`) with reconnect replay (`_last_queue`) and documented `clear_queue` and `set_session_prefs` UI→agent messages in `bus.py`.
+- **FIFO Command Queue & Mid-Task Steering (`agent/src/deskai/agent.py`):**
+  - Updated `start_command`, `_run_command_queue`, `ptt_down`, `ptt_up`, `barge_in`, `_hands_free_done`, and `_handle_audio_while_busy` so non-panic voice and Spotlight commands arriving while Deskai is busy follow `DESKAI_BUSY_MODE`:
+    - `queue` (default): enqueues commands FIFO, emits live `queue` updates, and drains sequentially after the active command completes without flashing `idle` between queued runs.
+    - `steer` (or explicit steering prefixes such as `"actually…"`, `"wait, also…"`, `"instead of that…"` detected by `is_steer_command` even in `queue` mode): injects the user update into `_think_and_act` before the next model turn (and keeps the loop alive if it arrives mid-final-stream) without discarding completed steps, widening tool selection as needed.
+    - `interrupt`: cancels the active task and runs the new command immediately.
+  - Kept `"stop"` (`STOP_WORDS`) and `Esc Esc` (`panic()`) aborting immediately and clearing both `_command_queue` and `_steer_queue`.
+  - Wired `clear_queue` (clears pending queued commands without cancelling the active task) and `set_session_prefs` (updates `busy_mode` and `context_limit` live) in `Agent.on_ui`.
+- **Automatic Context Compaction (`agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`):**
+  - Added deterministic `brain.estimate_tokens` (accounting for text, `tool_calls` JSON, and fixed ~800-token image estimates instead of raw base64 lengths) and `brain.summarize_history` with deterministic `_fallback_summary` fallback if the LLM call fails.
+  - Added atomic turn segmentation (`Agent._split_turns`), threshold checks (`_needs_compaction` triggering above `compact_threshold * context_limit` or `> compact_max_turns`), and `Agent._maybe_compact` compressing older turns into `self._session_summary` while keeping the last N raw turns intact.
+  - Updated `Agent._trimmed` to inject `<session_summary>` as a stable `user`/`assistant` message pair right after `system`, preserving the static cacheable prompt prefix byte-for-byte.
+- **Dock Queue Pill & Settings Controls (`app/index.html`, `app/src/main.ts`, `app/src/styles.css`, `app/src/settings.ts`):**
+  - Added `#queue-row` (`#queue-pill` showing `N queued` with tooltip preview + `#queue-clear` button sending `{"type": "clear_queue"}`) inside `#panel` with `tabindex="-1"`, `reportRegions` hit-testing strictly on `#queue-row` when visible, and disconnect cleanup, keeping the overlay non-activating and click-through everywhere else.
+  - Added **When busy** (`Queue` | `Steer` | `Interrupt`) in Settings → General → Interrupting and **Context budget** (`16k` / `32k` / `64k` / `128k`) in Settings → Model → Capabilities, both applied live via `LIVE_KEYS` + `set_session_prefs` without restarting Deskai.
+- **Tests (`agent/tests/test_queue_compaction.py`):**
+  - Added 13 unit tests across 3 test classes covering FIFO execution order & `queue` events, `clear_queue` without stopping the active task, immediate `"stop"` abort + queue clearing, `interrupt` mode, live `set_session_prefs`, steering prefix detection & mid-loop injection without losing completed steps, token estimation for text/images, atomic turn splitting, turn-limit and token-limit compaction with static-prefix preservation, and LLM-error extractive fallback.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (148 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 150 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 488ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live Windows desktop end-to-end smoke test of queuing/steering multiple voice or Spotlight commands and clicking the dock queue `Clear` button against a live LLM endpoint (covered deterministically by unit tests and TypeScript/Vite builds).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 17 (Browser Guardrails: Challenge Detection, Press Guard & Teach Bar)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 17: Browser Guardrails (Challenge Detection, Press Guard & Teach Bar)
+
+### Status
+- `Done` (Challenge/2FA/login wall detection with clean pause + voice/dock notification, Press Guard high-risk element classification with exact label & domain confirmation, Chrome Web Workflow Teach Bar with live recording badge & Stop control, and 12 unit tests all implemented and verified.)
+
+### Done
+- **Challenge / Login / 2FA Detection (`extension/background.js`, `agent/src/deskai/tools/browser.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/prompt.py`):**
+  - Added `detectChallenge()` inside `extension/background.js` (`pageCommand`) scanning visible CAPTCHA iframes and widgets (reCAPTCHA, Cloudflare Turnstile, hCaptcha, Arkose/DataDome/generic CAPTCHA), bot-check interstitials, 2FA/OTP inputs (`autocomplete="one-time-code"`, OTP labels, multi-digit single-char code inputs), and password login walls, returning structured `challenge` metadata on both `read` and `inspect`.
+  - Added defense-in-depth `detect_challenge(payload, context=...)` and `_notify_challenge()` in `agent/src/deskai/tools/browser.py` plus `CHALLENGE_NOTICE` (`"This page needs you to sign in or complete a check — tell me when you're ready."`).
+  - Updated `browser_read` to pause cleanly, notify via `bridge.on_challenge`, and omit clickable elements when a challenge is detected; updated `browser_click` and `browser_type` to pause before confirmation or acting when a challenge is detected.
+  - Wired `Agent._on_browser_challenge` in `agent/src/deskai/agent.py` to speak `CHALLENGE_NOTICE` (with 4s deduplication cooldown) and emit non-focus-stealing dock notifications (`bus.notification` + `bus.shelf_item`, `kind="challenge"`), and added browser guardrails guidance in `agent/src/deskai/prompt.py`.
+- **Press Guard (`extension/background.js`, `agent/src/deskai/tools/browser.py`):**
+  - Enriched `describe(el)` in `extension/background.js` with `role`, `aria_label`, `href`, and `form_context` (form `action`/`name`/`id`/`aria-label`, container headings, `formaction`, `data-testid`, `data-action`, `inputmode`) alongside `origin` and `url`.
+  - Added `classify_press_guard(target, action)` in `agent/src/deskai/tools/browser.py` classifying `payment/checkout`, `password/sensitive field`, `destructive/delete action`, `send/publish/submit`, and `unlabeled or uncertain target` elements.
+  - Updated `browser_click` and `browser_type` confirmation prompts to include the exact sanitized element label, domain, and risk category, never allowing standing approvals on high-risk Press Guard targets or form submissions.
+- **Web Workflow Teach Bar (`extension/manifest.json`, `extension/content.js`, `extension/background.js`, `agent/src/deskai/tools/browser.py`, `agent/src/deskai/workflows.py`, `agent/src/deskai/agent.py`):**
+  - Created `extension/content.js` (registered in `extension/manifest.json` `content_scripts`, bumped extension to `0.3.0`) rendering a minimal non-intrusive closed Shadow DOM pill (`data-deskai-ui="true"`, ignored by `pageCommand`) at bottom-right matching `DESIGN.md` with pulsing red dot (`prefers-reduced-motion` safe), live step counter, and a **Stop** button.
+  - Added `Bridge.set_recording(active, events)` (with reconnect replay) and inbound `{"type": "event", "event": "stop_recording"}` handling via `Bridge.on_event`.
+  - Wired `WorkflowRecorder.start()`, `_append_locked()`, and `stop()` in `agent/src/deskai/workflows.py` to sync recording state to Chrome, and wired `Agent._on_browser_event` to stop recording, distill the trace into `workflow_draft`, and announce completion when the user clicks Stop on the Chrome Teach Bar.
+- **Tests (`agent/tests/test_browser_guardrails.py`):**
+  - Added 12 unit tests across 3 test classes (`ChallengeDetectionTests`, `PressGuardTests`, `TeachBarTests`) covering extension + Python fallback challenge detection, read/click/type pause behavior, Agent voice + dock notifications, Press Guard categorization + exact label/domain confirmation + standing-approval blocking, recorder → bridge Teach Bar broadcasts, reconnect replay + Stop event dispatch, and manifest/content script integrity.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (160 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 162 total, 0 failures, 0 errors).
+- `node --check extension/background.js` & `node --check extension/content.js`: **PASS**.
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live Chrome manual smoke test after reloading the unpacked `extension/` in `chrome://extensions` (verifying CAPTCHA/2FA/login wall pause, Press Guard confirmation prompt, and Teach Bar Stop button on a live tab; deterministic logic covered by unit tests and `node --check`).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+- Note: Users with the unpacked Chrome extension already loaded should click **Reload** on Deskai Bridge in `chrome://extensions` to pick up `manifest.json` (`0.3.0`), `content.js`, and the updated `background.js`.
+
+### Next Recommended Step
+- Proceed to **Phase 18 (Secret Vault Connectors & Background Process Manager)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 18: Secret Vault Connectors & Background Process Manager
+
+### Status
+- `Done` (Secret Vault DPAPI & password manager CLI connectors, confirmation-gated `fill_secret` zero-leak injection tool, unified `ProcessRegistry` tracking shell/watcher/scheduled tasks, Settings Privacy & Activity UI panes, and 13 unit tests all implemented and verified.)
+
+### Done
+- **Secret Vault & Password Manager Connectors (`agent/src/deskai/vault.py`, `agent/src/deskai/config.py`, `agent/src/deskai/safety.py`):**
+  - Added `VAULT_BIN_FILE` (`~/.deskai/vault.bin`) and `VAULT_CONFIG_FILE` (`~/.deskai/vault-config.json`) in `config.py` and added `vault.bin`, `vault.bin.tmp`, `vault-config.json`, and `vault-config.tmp` to `safety._PRIVATE_PARTS`.
+  - Implemented Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN` and app entropy) encrypted local vault with atomic writes, metadata-only `list_local_entries()` (never returning secrets), `save_local_entry()`, and `delete_local_entry()`.
+  - Implemented CLI detection and non-shell (`shell=False`) secret resolution for **1Password (`op`)**, **Bitwarden (`bw`)**, and **Proton Pass (`pass-cli`)** (including `op://` and `pass://` references), with per-provider enable/disable persistence in `vault-config.json`.
+- **Confirmation-Gated `fill_secret` Tool (`agent/src/deskai/tools/vault.py`, `agent/src/deskai/tools/__init__.py`, `agent/src/deskai/tools/base.py`, `agent/src/deskai/prompt.py`, `agent/src/deskai/agent.py`):**
+  - Registered `fill_secret(entry_name, target, field="password", provider="", submit=False)` in the `vault` tool group with `_VAULT_RE` routing and mandatory confirmation (`risk=_fill_secret_risk`, never eligible for standing approvals).
+  - Supports direct local injection into the focused desktop field (via `desktop.kb.type`, bypassing clipboard) or a Chrome element (via `browser.bridge.call("type", ...)` while still blocking CAPTCHA/2FA challenges), guaranteeing resolved secret values never appear in LLM tool results, logs, or exception messages.
+  - Added `LABELS["fill_secret"]` in `agent.py` and brief Secret Vault guidance in `prompt.py`.
+- **Unified Background Process Manager (`agent/src/deskai/processes.py`, `agent/src/deskai/tools/system.py`, `agent/src/deskai/tools/watcher.py`, `agent/src/deskai/agent.py`):**
+  - Created thread-safe `ProcessRegistry` (`registry`) tracking running and recent `shell`, `watcher`, and `scheduled_workflow` tasks with live elapsed time, scrubbed rolling 40-line tail output (`redact_secrets`), `stop()`, `stop_all()`, `clear_finished()`, and throttled `bus.emit("processes", ...)` updates.
+  - Upgraded `run_powershell(command, background=False)` in `tools/system.py` to stream `Popen` output into `ProcessRegistry`, support `background=True` detached execution, and terminate/kill cleanly on Stop or `panic()`.
+  - Integrated `WindowWatcher` (`tools/watcher.py`) and scheduled workflow/command runs (`Agent._drain_scheduled_queue`) with `ProcessRegistry` so all background tasks can be monitored and stopped from one place.
+- **Bus Protocol & Settings UI (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/icons.ts`, `app/src/settings.ts`, `app/src/settings.css`):**
+  - Added WebSocket handlers for `get_vault`, `vault_toggle_provider`, `vault_save_entry`, `vault_delete_entry`, `get_processes`, `stop_process`, and `clear_processes`.
+  - Added **Secret Vault & Password Managers** section in Settings → Privacy & Safety (provider detection badges, enable/disable switches, Local DPAPI entry list, and inline Add Local Credential form).
+  - Added **Background Processes** section in Settings → Activity showing kind/status badges, live-ticking elapsed time, PID/exit code, expandable tail output, **Stop / Kill**, **Refresh**, and **Clear Finished** controls.
+- **Tests (`agent/tests/test_vault_and_processes.py`, `agent/tests/test_tool_routing.py`):**
+  - Added 13 unit tests across `VaultTests`, `FillSecretToolTests`, and `ProcessRegistryTests` covering DPAPI encryption round-trip & zero plaintext on disk, CLI detection & resolution (`op`/`bw`/`pass-cli`), `_PRIVATE_PARTS` protection, confirmation gate & no standing approval, desktop & Chrome zero-leak injection + CAPTCHA blocking + error scrubbing, `ProcessRegistry` lifecycle & secret redaction, `run_powershell` foreground/background tracking, watcher stop-via-registry, and `Agent.on_ui` bus handlers.
+  - Added `"vault"` to `VALID_GROUPS` in `agent/tests/test_tool_routing.py`.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (173 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 175 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 525ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live end-to-end smoke test against real installed `op` / `bw` / `pass-cli` binaries and a live Chrome login tab (covered deterministically by unit tests and real Windows DPAPI round-trip tests).
+
+### Mistakes / Unresolved Issues
+- Initial test run hit `ImportError: cannot import name 'DATA_DIR' from '_deskai_local_security.config'` when `processes.py` eagerly imported `bus.py` at module import time; fixed via lazy `bus` import inside `ProcessRegistry._broadcast()`.
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 19 (Multi-Profile Switching & Auto-Updater)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 19: Multi-Profile Switching & Auto-Updater
+
+### Status
+- `Done` (Multi-profile mode switching persisted in `~/.deskai/profiles.json`, voice + Spotlight `/mode` + Settings → General switching, non-activating dock mode badge, Tauri v2 `tauri-plugin-updater` GitHub Releases integration with graceful Python sidecar shutdown before restart, Settings → About Updates UI, and 7 unit tests all implemented and verified.)
+
+### Done
+- **Multi-Profile / Mode Switching Core (`agent/src/deskai/config.py`, `agent/src/deskai/profiles.py`, `agent/src/deskai/safety.py`, `agent/src/deskai/brain.py`, `agent/src/deskai/audio/tts.py`):**
+  - Added `PROFILES_FILE = DATA_DIR / "profiles.json"` in `config.py` and added `"profiles.json"` / `"profiles.tmp"` to `safety._PRIVATE_PARTS`.
+  - Created `agent/src/deskai/profiles.py` with thread-safe atomic `.tmp` + `os.replace` persistence seeding built-in profiles (`Default`, `Coding`, `Research`) and supporting custom profiles (up to 20).
+  - Each profile overrides `persona`, `base_url`, `model`, `voice` (cloud TTS voice or local Piper voice), and an optional `allowlist` **subset** (strictly validated so profiles can only narrow — never expand — the base `.env` allowlist or access private paths).
+  - Added `brain.reconfigure_client()` and `Speaker.apply_voice_change()` so switching profiles applies endpoint, model, persona, voice, and allowlist overrides live without restarting the Python agent.
+  - Added `parse_mode_command()` recognizing Spotlight `/mode <name>`, `/profile <name>`, bare `/mode`, and explicit voice phrases (`"switch to coding mode"`, `"change my mode to research"`).
+- **Agent & Bus Integration (`agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`):**
+  - Added `bus.profiles()` / `_last_profiles` replay on WebSocket connect and documented `profiles`, `profile_result`, `get_profiles`, `switch_profile`, `save_profile`, and `delete_profile`.
+  - Wired `Agent.run()` to restore and apply the persisted active profile across restarts and broadcast `profiles`.
+  - Wired `Agent.start_command()` to intercept `/mode` / voice mode-switch commands immediately (zero LLM tokens) with spoken + dock notifications, and wired `Agent.on_ui()` CRUD handlers.
+- **Tauri v2 Auto-Updater (`app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`, `app/src-tauri/capabilities/default.json`, `app/src-tauri/src/lib.rs`, `.env.example`):**
+  - Added `tauri-plugin-updater = "2"` to `Cargo.toml`, `"updater:default"` to `capabilities/default.json`, and `"createUpdaterArtifacts": true` + `plugins.updater` targeting `https://github.com/Jeremyszs/Deskai/releases/latest/download/latest.json` with minisign signature verification in `tauri.conf.json`.
+  - Extracted `stop_agent_sync()` in `lib.rs` and added `app_version`, `updater_check`, `updater_download` (streaming `"updater-progress"` events to Settings), and `updater_restart_to_update` (which gracefully shuts down the managed Python sidecar before installing and calling `app.restart()`).
+  - Added `DESKAI_AUTO_UPDATE_CHECK=1` to `.env.example`.
+- **Dock & Settings UI (`app/index.html`, `app/src/main.ts`, `app/src/styles.css`, `app/src/icons.ts`, `app/src/settings.ts`, `app/src/settings.css`):**
+  - Added a subtle non-activating `#p-mode` pill badge inside the dock panel header (`.p-head`) when a non-default profile is active, preserving strict click-through and zero focus steal.
+  - Added **Mode & Profiles** group in Settings → General with active mode badge, quick-switch pills, profile cards showing override chips, inline New/Edit Profile form, and Delete for non-default profiles.
+  - Added **Updates** group in Settings → About with current version, automatic startup check toggle (`DESKAI_AUTO_UPDATE_CHECK`, applied live via `LIVE_KEYS`), **Check for Updates**, version & scrollable release notes display, live download progress bar, and one-click **Restart to Update**.
+- **Tests (`agent/tests/test_profiles.py`):**
+  - Added 7 unit tests across `ProfilesCoreTests`, `ProfilesAgentIntegrationTests`, and `UpdaterConfigTests` covering built-in seeding & persistence, live overrides (persona/endpoint/model/voice/allowlist subset), allowlist expansion rejection & `default` deletion guard, `parse_mode_command`, `Agent.start_command` voice & `/mode` switching, `Agent.on_ui` CRUD, and `tauri.conf.json` updater configuration validity.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (180 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 182 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 650ms).
+- `cargo check --manifest-path app/src-tauri/Cargo.toml`: **PASS** (`dev` profile, 0 warnings).
+- `cargo test --manifest-path app/src-tauri/Cargo.toml --lib`: **PASS** (7 passed, 0 failed).
+
+### Missed / Deferred
+- Live end-to-end signed GitHub Release update download & restart test (requires publishing a signed `latest.json` release artifact with a real minisign private/public keypair).
+- Replace the placeholder minisign `pubkey` in `app/src-tauri/tauri.conf.json` with the real key generated by `npx tauri signer generate` before cutting a public release.
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- All Phases 12–19 are now `Done`. The only remaining `Not Started` roadmap item is **Phase 5 (Engineering Quality & Distribution)** (`.github/workflows/ci.yml` + NSIS packaging & first-run onboarding), which is also the natural place to wire the real Tauri updater signing key and release pipeline.
+
+
+---
+
+## 2026-11-25 — Phase 20: Saved Custom Endpoints & Model-ID Probing
+
+### Status
+- `Done` (Saved custom endpoints with DPAPI key encryption, model-ID-level probing for both active form and individual saved endpoints, Settings → Model UI, `safety._PRIVATE_PARTS` protection, roadmap Phases 21–24 planned, and unit tests passing.)
+
+### Done
+- **Saved Custom Endpoints Store (`agent/src/deskai/endpoints.py`, `agent/src/deskai/config.py`, `agent/src/deskai/safety.py`):**
+  - Added `ENDPOINTS_FILE = DATA_DIR / "endpoints.json"` and protected `"endpoints.json"` / `"endpoints.json.tmp"` in `safety._PRIVATE_PARTS`.
+  - Implemented atomic JSON CRUD (`list_endpoints`, `get_endpoint_resolved`, `save_endpoint`, `delete_endpoint`) with Windows DPAPI encryption for saved API keys, masked metadata (`api_key_masked`), and `keep_api_key` preservation when editing.
+- **Model-ID-Aware Probing (`agent/src/deskai/probe.py`):**
+  - Updated `check_all()` to accept explicit `base_url`, `api_key`, `model`, and `vision_model` using an ephemeral `AsyncOpenAI` client (closed in `finally`).
+  - Added an explicit `model` check executing a real completion against the target model ID first, classifying auth (`401/403`) vs. model-not-found (`404`) errors and short-circuiting `streaming`, `tool calling`, and `vision` on fatal failures.
+- **Agent & Bus Wiring (`agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`):**
+  - Added `get_endpoints`, `save_endpoint`, `delete_endpoint`, `use_endpoint`, and extended `probe` to accept either `endpoint_id` or explicit `(base_url, api_key, model)`.
+- **Settings → Model UI (`app/src/settings.ts`, `app/src/settings.css`):**
+  - Added **Saved endpoints** section with Save Current, New Endpoint, inline editor, Use, per-endpoint **Test** with inline check results, Edit, and Delete.
+  - Updated Connection **Test** to immediately test the current form's endpoint, API key, and model ID.
+- **Roadmap Extended (`docs/ROADMAP.md`):**
+  - Added Phases 20–24 and documented the remaining execution order (`21 → 22 → 23 → 24 → 5`).
+
+### Verification Run
+- `agent/.venv/Scripts/python.exe -m unittest agent/tests/test_endpoints_and_probe.py agent/tests/test_cues_and_presets.py -v`: **PASS** (16 passed).
+- `cd app; npm run build` (`tsc && vite build`): **PASS** (0 errors).
+
+### Missed / Deferred
+- Full `unittest discover` run after adding `"endpoints.json"` to `safety._PRIVATE_PARTS` (will verify right after).
+
+### Mistakes / Unresolved Issues
+- None known.
+
+### Next Recommended Step
+- Proceed to **Phase 21 (Live Model Switching, Auto-Capabilities & Spotlight `/model`)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-25 — Phase 21: Live Model Switching, Auto-Capabilities & Spotlight `/model`
+
+### Status
+- `Done` (Live model/endpoint/capability hot-swap without restarts, one-click Apply detected capabilities under probe results, Spotlight `/model` & voice model switching, and 6 unit tests all implemented and verified.)
+
+### Done
+- **Live Model Hot-Swap (`agent/src/deskai/brain.py`, `agent/src/deskai/profiles.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`):**
+  - Added `brain.apply_model_live(base_url, api_key, model, vision, tool_mode)` validating inputs, updating `settings` live, and rebuilding `brain.client` via `reconfigure_client` without restarting the Python sidecar.
+  - Added `profiles.update_base_model()` so `_BASE_SETTINGS` stays synchronized after a live model/endpoint hot-swap.
+  - Added `set_model_live` (UI → agent) and `model_live_result` (agent → UI) over `bus.py` and wired `Agent.on_ui` to handle both direct field hot-swaps and `endpoint_id`-based saved endpoint activation.
+- **Spotlight `/model` & Voice Model Switch (`agent/src/deskai/endpoints.py`, `agent/src/deskai/agent.py`, `app/command.html`):**
+  - Added `endpoints.find_endpoint()` (resolving by ID, exact name, exact model ID, unique prefix, or unique substring) and `endpoints.parse_model_command()` (matching `/model`, `/models`, `/model <name>`, and explicit voice phrases like *"switch model to <name>"*).
+  - Wired `Agent.start_command()` to intercept `/model` and voice model switches with zero LLM tokens, listing saved endpoints on bare `/model` or hot-swapping the matching saved endpoint live with spoken + dock notification + `model_live_result` broadcast.
+  - Updated `app/command.html` placeholder to mention `(/model, /mode)`.
+- **Settings UI Live Swap & Auto-Capabilities (`app/src/settings.ts`, `app/src/settings.css`):**
+  - Added `MODEL_KEYS` (`DESKAI_BASE_URL`, `DESKAI_API_KEY`, `DESKAI_MODEL`, `DESKAI_VISION`, `DESKAI_TOOL_MODE`) to `LIVE_KEYS` so editing model settings saves via `settings_save` and sends `set_model_live` without calling `agent_restart`.
+  - Updated `endpoint_loaded` (clicking **Use** on a Saved Endpoint) to persist to `.env` via `settings_save` and activate live immediately via `set_model_live`, and synced `model_live_result` back into Settings state.
+  - Added `detectedCapabilities()` and `renderProbeApplyRow()` under both Connection and per-endpoint probe results, showing an **Apply detected capabilities** button whenever `tool calling` or `vision` differs from current settings and applying `DESKAI_TOOL_MODE` (`native`/`json`) and `DESKAI_VISION` (`1`/`0`) live + persisted.
+- **Tests (`agent/tests/test_live_model_switch.py`):**
+  - Added 6 unit tests covering `brain.apply_model_live` + validation + `profiles.update_base_model`, `parse_model_command` + `find_endpoint`, `Agent.on_ui` `set_model_live` (direct & `endpoint_id`), and `Agent.start_command` `/model` list/switch/unknown + voice switch with zero LLM calls.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (194 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 196 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit; npm run build`: **PASS** (0 errors, Vite production bundle built in 513ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live UI smoke test against a running Tauri desktop app and real LLM endpoint (deterministic logic and TypeScript/Vite build verified).
+- Note: Spotlight `/model` and voice model switches apply live in memory (`brain.client`, `settings`, `profiles._BASE_SETTINGS`); persisting Spotlight-triggered switches back to `.env` can be done from Settings or if desired later.
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 22 (Profile-Linked Endpoints, Auto-Fallback & Cloud Audio Tests)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-25 — Phase 22: Profile-Linked Endpoints, Auto-Fallback & Cloud Audio Tests
+
+### Status
+- `Done` (Profile-linked Saved Endpoints with live API-key/endpoint/model switching, automatic fallback endpoint on `ModelTimeout` / HTTP `429` / `5xx`, Cloud TTS & STT connection test probes + Settings UI, and 6 unit tests all implemented and verified.)
+
+### Done
+- **Profile → Saved Endpoint Binding (`agent/src/deskai/profiles.py`, `app/src/settings.ts`):**
+  - Added `endpoint_id` to `BUILTIN_PROFILES`, `_normalize_profile()`, and `save_profile()`, and captured `api_key` in `capture_base_settings()` / `update_base_model()` so switching back to `default` restores the base `.env` API key alongside `base_url` and `model`.
+  - Updated `apply_active_profile()` to resolve `endpoint_id` via `endpoints.get_endpoint_resolved()` (inheriting `base_url`, decrypted `api_key`, and `model`) and rebuild `brain.client` whenever either `base_url` or `api_key` changes.
+  - Added the **Saved Endpoint** selector to the Profile Editor in Settings → General (disabling manual `base_url`/`model` fields while linked) and displayed the linked endpoint chip on profile cards.
+- **Automatic Fallback Endpoint (`agent/src/deskai/config.py`, `.env.example`, `agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`):**
+  - Added `DESKAI_FALLBACK_ENDPOINT_ID` (`settings.fallback_endpoint_id`) in `config.py` and `.env.example`, wired into `set_model_live` and `MODEL_KEYS` (`LIVE_KEYS`) so it applies live without restarting.
+  - Extracted `_think_once()` and `_retryable_reason()` in `brain.py`; `think()` now retries once on `TimeoutError`, HTTP `429`, or `5xx`, and if still failing, automatically fails over to the configured Saved Endpoint for that turn (closing the ephemeral fallback client in `finally`) while emitting a non-intrusive dock notification + caption notice.
+  - Added the **Fallback endpoint** selector in Settings → Model → Capabilities.
+- **Cloud TTS & STT Test Buttons (`agent/src/deskai/probe.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`):**
+  - Added `probe.probe_tts()` (verifying `/audio/speech` reachability, auth, model ID, voice ID, non-empty audio, and MP3-vs-PCM/WAV mismatch) and `probe.probe_stt()` (verifying `/audio/transcriptions` reachability, auth, and model ID with a silent 0.25s 16kHz WAV).
+  - Wired `probe_tts` / `tts_probe_result` and `probe_stt` / `stt_probe_result` in `bus.py` and `Agent.on_ui`, and added **Test** buttons + inline result rows in Settings → Voice (Cloud voice) and Settings → Listening (Cloud transcription).
+- **Tests (`agent/tests/test_fallback_and_audio_probe.py`):**
+  - Added 6 unit tests covering profile → saved endpoint binding & base `.env` restoration, `brain.think()` failover on `429` and `TimeoutError` (plus non-retryable `401` pass-through), `probe_tts`, `probe_stt`, and `Agent.on_ui` `probe_tts` / `probe_stt` / `set_model_live(fallback_endpoint_id=...)`.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (200 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 202 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit; npm run build`: **PASS** (0 errors, Vite production bundle built in 428ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live end-to-end smoke test against real Cloud TTS/STT and fallback LLM endpoints (deterministic behavior verified via unit tests).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 23 (Smart/Vision Model Routing & Per-Model Cost Telemetry)** in `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-25 — Phase 23: Smart/Vision Model Routing & Per-Model Cost Telemetry
+
+### Status
+- `Done` (Vision/heavy multi-step model & endpoint routing, optional per-1M token pricing on Saved Endpoints, per-model usage & estimated cost telemetry in `~/.deskai/telemetry.jsonl` + Settings → Activity, and 5 unit tests all implemented and verified.)
+
+### Done
+- **Vision / Heavy Endpoint Routing (`agent/src/deskai/config.py`, `.env.example`, `agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`):**
+  - Added `DESKAI_VISION_ENDPOINT_ID` (`settings.vision_endpoint_id`) in `config.py` and `.env.example`, wired into `apply_model_live` and `MODEL_KEYS` (`LIVE_KEYS`) alongside `DESKAI_VISION_MODEL`.
+  - Added `_messages_have_images()`, `_resolve_route()`, `set_heavy_turn()`/`reset_heavy_turn()` (`ContextVar`), and `used_model`/`used_endpoint_id` on `Thought` in `brain.py`: turns containing `image_url` blocks or multi-step `heavy` turns (`step >= 2`) automatically route to `DESKAI_VISION_ENDPOINT_ID` (with ephemeral client cleanup) or `DESKAI_VISION_MODEL`, while simple direct-tool turns stay on the fast primary model.
+  - Added the **Vision & complex tasks** selector (Saved Endpoint dropdown + optional custom `DESKAI_VISION_MODEL` input) under Settings → Model → Capabilities.
+- **Per-Model Telemetry & Optional Pricing (`agent/src/deskai/endpoints.py`, `agent/src/deskai/telemetry.py`, `agent/src/deskai/agent.py`, `app/src/settings.ts`, `app/src/settings.css`):**
+  - Added optional `input_cost_per_1m` and `output_cost_per_1m` fields on Saved Endpoints (`endpoints.py`) with validation and unified `_resolve_record()` usage in `get_endpoint_resolved()`.
+  - Updated `telemetry.record_turn()` to record `endpoint_id` alongside `model`, and updated `telemetry.summarize_telemetry()` to compute `by_model` (turns, tokens, cache hit %, and `estimated_cost_usd`) plus `estimated_cost_usd` on `today` and `last_7_days`.
+  - Added pricing inputs & cost chips to Saved Endpoints in Settings → Model, and rendered the compact **Per-model breakdown** list under Settings → Activity.
+- **Tests (`agent/tests/test_routing_and_cost.py`):**
+  - Added 5 unit tests covering fast vs. vision (`image_url`) vs. heavy (`heavy=True`) routing to `DESKAI_VISION_ENDPOINT_ID` and `DESKAI_VISION_MODEL`, endpoint pricing persistence/validation, per-model telemetry aggregation & cost math, and `Agent.on_ui` `set_model_live` routing updates.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (205 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 207 total, 0 failures, 0 errors).
+- `cd app; npx tsc --noEmit; npm run build`: **PASS** (0 errors, Vite production bundle built in 496ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live UI smoke test against a running Tauri desktop app and real multi-endpoint routing (deterministic routing, pricing, and telemetry verified via unit tests).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 24 (Settings UI Modularization)** in `docs/ROADMAP.md`.
+
+
+---
+
+## 2026-11-25 — Phase 24: Settings UI Modularization
+
+### Status
+- `Done` (Refactored the 3,924-line `app/src/settings.ts` monolith into 14 clean, acyclic TypeScript modules under `app/src/settings/` plus a 496-line orchestrator entry point, added live focus/caret/scroll preservation across WebSocket re-renders, and verified with Python + TypeScript unit tests, `tsc --noEmit`, and `vite build`.)
+
+### Done
+- **Shared State, Helpers & Focus/Scroll Preservation (`app/src/settings/state.ts`):**
+  - Extracted all Settings TypeScript interfaces/types, constants (`DEFAULT_MODEL_PRESETS`, `CUE_CHOICES`, `LIVE_KEYS`, `MODEL_KEYS`, etc.), shared mutable `state`, DOM/formatting utilities (`esc`, `labelHtml`, `formatTime`, `formatElapsed`, `dirtyKeys`, `onlyHotkeysDirty`, `onlyLiveDirty`, `updateSavebar`, `set`), and a render callback hook (`registerRender` / `requestRender`) with zero sibling imports.
+  - Added `computeFocusSelector()`, `captureFocusSnapshot()`, and `restoreFocusSnapshot()` to preserve `#content` scroll position, inner scrollable container offsets (such as `#wf-chat-log`), active element focus, and text input/textarea caret selection (`selectionStart` / `selectionEnd` / `selectionDirection`) whenever a background WebSocket event re-renders the active page.
+- **WebSocket Bus & Dispatch (`app/src/settings/bus.ts`):**
+  - Extracted `connect()`, `send()`, `setStatus()`, confirmation panel rendering/handling (`updateConfirmation`, `handleConfirmationClick`), all `request*` helpers, and `handleBusMessage()` into `app/src/settings/bus.ts` (importing only `./state`, using `registerApprovalsUpdater` and `registerPageEnterHandler` to avoid circular dependencies).
+- **Per-Page Settings Modules (`app/src/settings/{general,appearance,model,voice,listening,privacy,workflows,memory,schedules,integrations,activity,about}.ts`):**
+  - Split all 12 Settings pages into uniform `SettingsPageModule` implementations owning their page schema, `renderCustom`, `afterRender`, `onEnter`, and delegated `onInput` / `onClick` / `onChange` / `onKeydown` handlers without changing user-facing behavior or visual styling.
+- **Slim Entry Orchestrator (`app/src/settings.ts`):**
+  - Reduced `app/src/settings.ts` from 3,924 lines to 496 lines, registering the 12 page modules, generic field rendering (`fieldHtml`), focus/scroll-preserving `render()`, top-level event delegation, savebar Revert/Apply, and Tauri/browser-preview bootstrap.
+- **Tests (`app/tests/settings.test.ts`, `agent/tests/test_settings_modularization.py`):**
+  - Added 8 TypeScript unit tests in `app/tests/settings.test.ts` (bundled via `rolldown` and executed via `node --test`) covering `computeFocusSelector`, `captureFocusSnapshot`/`restoreFocusSnapshot`, `dirtyKeys`/`onlyHotkeysDirty`/`onlyLiveDirty`, `formatElapsed`/`esc`, `formatHotkeyEvent`, `detectedCapabilities`, `parseKvLines`/`formatKvLines`/`buildMcpPayload`, and `handleBusMessage` dispatch.
+  - Added 4 structural & integration tests in `agent/tests/test_settings_modularization.py` verifying all 14 modules exist, `settings.ts` stays slim, dependency graph is acyclic, every custom field ID has a matching renderer, and the TypeScript unit test suite passes.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v`: **PASS** (207 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 209 total, 0 failures, 0 errors — including `test_settings_modularization.py` + `app/tests/settings.test.ts`).
+- `cd app; npx tsc --noEmit`: **PASS** (0 errors).
+- `cd app; npm run build`: **PASS** (Vite production bundle built cleanly in 505ms).
+- Rust files were not modified (`cargo check` not required).
+
+### Missed / Deferred
+- Live manual click-through of all 12 Settings panes inside the running Tauri desktop window (all page modules, schemas, custom renderers, bus dispatch, focus/scroll preservation, and production bundle are verified by automated tests and `tsc && vite build`).
+
+### Mistakes / Unresolved Issues
+- Two existing symlink tests in `agent/tests/test_local_security.py` remain skipped on Windows without Developer Mode / symlink privilege (`WinError 1314`).
+
+### Next Recommended Step
+- Proceed to **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md` — the final remaining `Not Started` phase (`.github/workflows/ci.yml`, NSIS/WiX packaging, first-run onboarding, and Tauri updater release signing).

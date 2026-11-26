@@ -296,10 +296,11 @@ def _parse_cron_field(
 
         if is_dow:
             # Standard POSIX cron accepts 7 as Sunday (0).
+            lo_was_7 = lo == 7
             if lo == 7:
                 lo = 0
-            if hi == 7:
-                hi = 0 if lo == 0 else 7
+            if hi == 7 and lo_was_7:
+                hi = 0
 
         if lo < min_val or hi > (7 if is_dow else max_val) or lo > hi:
             raise ValueError(f"Cron value out of range in {expr!r}")
@@ -413,9 +414,9 @@ def parse_recurrence(schedule: str) -> tuple[str, str]:
 
     # Parse optional time of day (default 09:00 if omitted on day-based schedules)
     has_day_phrase = bool(re.search(
-        r"\b(daily|every\s+day|weekday|weekdays|weekend|weekends|weekly|"
-        r"mon|monday|tue|tues|tuesday|wed|weds|wednesday|thu|thur|thurs|thursday|"
-        r"fri|friday|sat|saturday|sun|sunday)\b",
+        r"\b(daily|every\s+day|weekdays?|weekends?|weekly|"
+        r"mon|mondays?|tue|tues|tuesdays?|wed|weds|wednesdays?|thu|thur|thurs|thursdays?|"
+        r"fri|fridays?|sat|saturdays?|sun|sundays?)\b",
         low,
     ))
     if not has_day_phrase:
@@ -698,6 +699,9 @@ def add_schedule(
         items = _read_raw(target)
         items.append(entry)
         if len(items) > MAX_SCHEDULES:
+            # Prefer evicting disabled entries first, then oldest-created ones
+            # rather than dropping index 0 (the soonest active schedule).
+            items.sort(key=lambda e: (not e.get("enabled", True), e.get("created_at", ""), e.get("id", "")))
             items = items[-MAX_SCHEDULES:]
         _write_entries(target, items)
     return dict(entry)

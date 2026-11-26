@@ -20,6 +20,19 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 9 | Dynamic Monitor Hot-Plug & Custom Hotkeys | `Done` | 2026-11-25 |
 | Phase 10 | Timers, Reminders & Scheduled Workflows | `Done` | 2026-11-25 |
 | Phase 11 | Live Window / Screen Watcher | `Done` | 2026-11-25 |
+| Phase 12 | Dock Confirmations, Standing Approvals & Result Shelf | `Done` | 2026-11-25 |
+| Phase 13 | Sound Cues, Model Presets & Display Awake | `Done` | 2026-11-25 |
+| Phase 14 | Secret Redaction, Usage Telemetry & Diagnostics Export | `Done` | 2026-11-25 |
+| Phase 15 | Visual MCP Server Manager in Settings | `Done` | 2026-11-25 |
+| Phase 16 | Command Queue, Mid-Task Steering & Context Compaction | `Done` | 2026-11-25 |
+| Phase 17 | Browser Guardrails (Challenge Detection, Press Guard & Teach Bar) | `Done` | 2026-11-25 |
+| Phase 18 | Secret Vault Connectors & Background Process Manager | `Done` | 2026-11-25 |
+| Phase 19 | Multi-Profile Switching & Auto-Updater | `Done` | 2026-11-25 |
+| Phase 20 | Saved Custom Endpoints & Model-ID Probing | `Done` | 2026-11-25 |
+| Phase 21 | Live Model Switching, Auto-Capabilities & Spotlight `/model` | `Done` | 2026-11-25 |
+| Phase 22 | Profile-Linked Endpoints, Auto-Fallback & Cloud Audio Tests | `Done` | 2026-11-25 |
+| Phase 23 | Smart/Vision Model Routing & Per-Model Cost Telemetry | `Done` | 2026-11-25 |
+| Phase 24 | Settings UI Modularization | `Done` | 2026-11-25 |
 
 ---
 
@@ -47,7 +60,7 @@ Every agent working on a phase **MUST** follow these rules:
 - **Confirmation & allowlist enforcement:** Destructive/external actions must enforce confirmation in Python (`Tool.risk` or `agent.confirm`), never in prompt text alone. File reads/writes must go through `agent/src/deskai/safety.py` (`readable_text_path`, `ensure_allowed`, `has_risky_extension`).
 - **Untrusted data wrapping:** Text from the screen, clipboard, web pages, files, or saved skills/guides must return `Result(..., untrusted=True)` or be wrapped with `escape_untrusted(...)` inside `<untrusted>...</untrusted>`.
 - **COM thread discipline:** All `pywinauto` / UI Automation calls must run on `COM_POOL` (`com_thread=True` in `agent/src/deskai/tools/base.py`).
-- **Visual language:** Follow `DESIGN.md` (Apple Dynamic Island / Apple Intelligence / macOS System Settings, Inter Variable, reduced-motion support).
+- **Visual language:** Follow `DESIGN.md` (OpenBot-style pitch-black dock & settings, hairline borders, `#007cf7` blue accent, Lucide icons via `app/src/icons.ts`, reduced-motion support).
 
 ---
 
@@ -291,3 +304,165 @@ Commit in two clean commits on `main`:
   1. `watch_window(window, condition, mode="stabilize"|"text_match", poll_seconds=4, timeout_minutes=60)` and `stop_watching` tools.
   2. Local-only polling (0 LLM tokens): UIA text/title match on `COM_POOL`, or lightweight downscaled perceptual hash stabilization.
   3. Subtle active-watch status on Dynamic Island; cancels cleanly on *"stop watching"* or `Esc Esc` panic; announces completion by voice + Island.
+
+---
+
+## Phase 12: Dock Confirmations, Standing Approvals & Result Shelf
+
+**Goal:** Make the edge dock actionable for confirmations and background results while eliminating repetitive confirmation fatigue via revocable standing approvals.
+
+- **Files:** `agent/src/deskai/safety.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/index.html`, `app/src/main.ts`, `app/src/styles.css`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_approvals.py`
+- **Spec:**
+  1. **Clickable Confirmations in Dock Panel:** Add compact `Yes`, `No`, and `Always allow` buttons inside `#ask` (`app/index.html`) when `panel[data-state="confirm"]` is active. Keep the overlay non-activating and click-through outside the existing dock controls, open confirmation panel, and individual result cards (`reportRegions`), and send `{"type": "confirm_reply", "id": str, "decision": "yes" | "no" | "always"}` over `bus.py` so `agent.confirm()` resolves from either voice OR click.
+  2. **Scoped Standing Approvals:** Persist revocable rules in `~/.deskai/approvals.json` (`{id, scope: "tool" | "domain" | "workflow", target, created_at}`) in `safety.py`. Never allow standing approval for bulk destructive filesystem deletes outside trash or arbitrary shell commands unless explicitly scoped by exact command prefix. Expose a **Standing Approvals** list in Settings → Privacy & Safety with one-click revoke and "Revoke all".
+  3. **Dock Result Shelf:** Add `{"type": "shelf_item", "id", "title", "body", "kind", "undo_id?"}` on `bus.py`. Render up to 3 compact floating result cards beside the dock when scheduled workflows, reminders, or watchers finish while the main panel is closed, with hover-pause auto-dismiss, click-to-dismiss, and optional Undo button.
+
+---
+
+## Phase 13: Sound Cues, Model Presets & Display Awake
+
+**Goal:** Add crisp voice-first earcons, effortless local/cloud model setup, and a Windows display-awake guard during active agent work.
+
+- **Files:** `agent/src/deskai/audio/cues.py` (new), `agent/src/deskai/agent.py`, `agent/src/deskai/config.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/probe.py`, `app/src/settings.ts`, `app/src/settings.css`, `app/src-tauri/src/win.rs` (or Python Win32 helper), `agent/tests/test_cues_and_presets.py`
+- **Spec:**
+  1. **Subtle Sound Cues (Earcons):** Synthesize or bundle lightweight (<100ms) audio cues for `listen_start`, `confirm`, `done`, `error`, and `panic` played via `sounddevice` (non-blocking, cancelled on panic). Add `DESKAI_SOUND_CUES` (`subtle` | `minimal` | `off`) and volume slider in Settings → Voice (or General) with a preview button.
+  2. **Model Presets & Local Server Auto-Detection:** Add a `detect_providers` / `list_models` message over `bus.py` that probes local **Ollama** (`http://localhost:11434/v1`) and **LM Studio** (`http://localhost:1234/v1`), plus one-click presets for OpenAI, Gemini, Anthropic-compatible, Grok/xAI, DeepSeek, and OpenRouter. Populate a live model selector dropdown from `/v1/models` (while keeping manual model-ID text entry as fallback) in Settings → Model.
+  3. **Display Awake While Working:** Acquire Windows `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)` while the agent is actively executing multi-step actions, recording a workflow, or running a watcher; always release (`ES_CONTINUOUS`) on idle, panic, or shutdown (with `atexit` + `try/finally` safety).
+
+---
+
+## Phase 14: Secret Redaction, Usage Telemetry & Diagnostics Export
+
+**Goal:** Scrub secrets before they leave the PC, surface token/cost/latency metrics, and support privacy-safe diagnostics & config backup/restore.
+
+- **Files:** `agent/src/deskai/safety.py`, `agent/src/deskai/telemetry.py` (new), `agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_redaction_telemetry.py`
+- **Spec:**
+  1. **Outbound Secret & PII Redaction:** Add `redact_secrets(text, known_secrets=...)` in `safety.py` stripping API keys (`sk-*`, `AIza*`, `ghp_*`, `xox*`), `Bearer` tokens, Luhn-valid payment card numbers, and any values loaded from `.env` before tool results (clipboard, files, UIA, browser) enter the LLM context or `deskai.log`.
+  2. **Usage & Latency Telemetry:** Capture per-turn `input_tokens`, `output_tokens`, `cached_tokens`, cache hit %, and voice pipeline timings (`stt_ms`, `ttft_ms`, `tts_ms`) in `~/.deskai/telemetry.jsonl` (rolling 500 entries). Display a compact summary card (today / 7-day totals, cache hit rate, average voice latency) in Settings → Activity.
+  3. **Diagnostics Export & Backup/Restore:** Add Settings → About actions: **Export Diagnostics** (creates a scrubbed zip of recent logs + redacted config + probe results with zero secrets) and **Export / Import Backup** (portable JSON/zip of `workflows/`, `memory.json`, `schedules.json`, and `approvals.json`).
+
+---
+
+## Phase 15: Visual MCP Server Manager in Settings
+
+**Goal:** Give Deskai's existing `mcpbridge.py` a full, clean management UI in Settings so users never have to hand-edit `mcp.json`.
+
+- **Files:** `agent/src/deskai/tools/mcpbridge.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/icons.ts`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_mcp_manager.py`
+- **Spec:**
+  1. **MCP Config CRUD & Live Probe:** Extend `mcpbridge.py` to support reading/writing `mcp.json` atomically, enabling/disabling individual servers, probing a server to list its tools and connection status, and storing per-tool `safe` flags (which still default to confirmation-required unless explicitly marked safe by the user).
+  2. **Settings → Integrations (MCP) Pane:** Add an `Integrations` sidebar item (Lucide `Plug` icon) in `settings.ts` with:
+     - Server list showing status pill (Connected / Error / Disabled), command/URL, and discovered tool count.
+     - Add/Edit Server form supporting both **Local stdio** (`command`, `args`, `env`) and **Remote HTTP/SSE** (`url`, `headers`).
+     - Expandable tool list per server with per-tool "Require confirmation / Always safe" toggle and a **Test Connection** button.
+
+---
+
+## Phase 16: Command Queue, Mid-Task Steering & Context Compaction
+
+**Goal:** Let users queue or steer commands while Deskai is busy, and automatically compact long sessions to keep latency and token cost low.
+
+- **Files:** `agent/src/deskai/agent.py`, `agent/src/deskai/brain.py`, `agent/src/deskai/bus.py`, `app/src/main.ts`, `app/src/styles.css`, `app/src/settings.ts`, `agent/tests/test_queue_compaction.py`
+- **Spec:**
+  1. **FIFO Command Queue:** When a new voice or Spotlight command arrives while Deskai is `working`, support two configurable modes (`DESKAI_BUSY_MODE`: `queue` | `steer` | `interrupt`, default `queue` for non-panic commands; `"stop"` and `Esc Esc` always abort immediately). Show a subtle queue count pill on the dock panel with a cancel-queue control.
+  2. **Mid-Task Steering:** In `steer` mode (or when prefixed with *"actually…"* / *"wait, also…"*), inject the user's message into the active tool loop before the next model turn without discarding completed steps.
+  3. **Automatic Context Compaction:** Track rolling conversation history token estimates in `brain.py` / `agent.py`. When history exceeds a configurable threshold (e.g., 60% of `DESKAI_CONTEXT_LIMIT` or >20 turns), summarize older turns into a compact `<session_summary>` block while preserving the static cacheable prompt prefix and the last N raw turns.
+
+---
+
+## Phase 17: Browser Guardrails (Challenge Detection, Press Guard & Teach Bar)
+
+**Goal:** Harden Chrome automation against CAPTCHAs/2FA walls and accidental high-risk clicks, and improve web workflow recording visibility.
+
+- **Files:** `extension/background.js`, `extension/content.js` (if needed), `extension/manifest.json`, `agent/src/deskai/tools/browser.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/prompt.py`, `agent/tests/test_browser_guardrails.py`
+- **Spec:**
+  1. **Challenge / Login / 2FA Detection:** Inspect page signals in `extension/background.js` / `browser.py` for CAPTCHA iframes (reCAPTCHA, Turnstile, hCaptcha), 2FA/OTP inputs, or password login walls. When detected, pause browser automation cleanly, never attempt to solve/bypass it, and notify the user via voice + dock (*"This page needs you to sign in or complete a check — tell me when you're ready"*).
+  2. **Press Guard:** Classify high-risk interactive elements before `browser_click` / `browser_type` (payment/checkout, send/publish/post, delete/remove account, password/card fields) using DOM attributes, ARIA labels, and form context — enforcing explicit confirmation with the exact element label and domain even if general clicks are allowed.
+  3. **Web Workflow Teach Bar:** When Deskai is recording a workflow (`recording` active), show a minimal non-intrusive badge/banner on the active Chrome tab indicating recording is active with a quick Stop control.
+
+---
+
+## Phase 18: Secret Vault Connectors & Background Process Manager
+
+**Goal:** Keep passwords out of LLM prompts via password-manager connectors, and provide full visibility/control over background tasks.
+
+- **Files:** `agent/src/deskai/vault.py` (new), `agent/src/deskai/tools/vault.py` (new), `agent/src/deskai/processes.py` (new), `agent/src/deskai/tools/system.py`, `agent/src/deskai/bus.py`, `app/src/icons.ts`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_vault_and_processes.py`
+- **Spec:**
+  1. **Secret Vault & Password Manager Connectors:** Detect installed CLIs for **1Password (`op`)**, **Bitwarden (`bw`)**, or **Proton Pass (`pass-cli`)**, plus an optional Windows DPAPI-encrypted local vault (`~/.deskai/vault.bin`). Expose a confirmation-gated `fill_secret(entry_name, target)` tool that resolves the credential locally and injects it into the focused field / Chrome element **without ever returning the secret value to the LLM or logs**. Manage connected vault providers in Settings → Privacy & Safety.
+  2. **Background Process Manager:** Register all long-running agent-spawned shell processes, active `watch_window` watchers, and running scheduled workflows in a unified `ProcessRegistry` (`processes.py`). Expose live status, elapsed time, tail output, and a **Stop / Kill** button in Settings → Activity (or a dedicated Background Processes section).
+
+---
+
+## Phase 19: Multi-Profile Switching & Auto-Updater
+
+**Goal:** Support switchable assistant modes/profiles and seamless GitHub Release updates via Tauri's updater.
+
+- **Files:** `agent/src/deskai/profiles.py` (new), `agent/src/deskai/config.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/icons.ts`, `app/src/main.ts`, `app/src/settings.ts`, `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`, `app/src-tauri/src/lib.rs`, `agent/tests/test_profiles.py`
+- **Spec:**
+  1. **Multi-Profile / Mode Switching:** Store user profiles in `~/.deskai/profiles.json` (e.g., *Default*, *Coding*, *Research*), each overriding persona, model/endpoint, voice, and optional folder allowlist subset. Switch profiles via voice (*"switch to coding mode"*), Spotlight (`/mode coding`), or a subtle mode badge/menu in Settings → General (persisted across restarts).
+  2. **Auto-Updater (Tauri v2 Updater):** Configure `tauri-plugin-updater` in `app/src-tauri/` targeting GitHub Releases (`latest.json`) with signature verification. Add an **Updates** section in Settings → About with automatic/manual check, version & release notes display, download progress, and one-click **Restart to Update** (gracefully shutting down the Python sidecar first).
+
+---
+
+## Phase 20: Saved Custom Endpoints & Model-ID Probing
+
+**Goal:** Let users save multiple custom `(name, base_url, api_key, model)` endpoints, test each endpoint individually, and verify the exact model ID (not just API key auth).
+
+- **Files:** `agent/src/deskai/endpoints.py` (new), `agent/src/deskai/config.py`, `agent/src/deskai/safety.py`, `agent/src/deskai/probe.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_endpoints_and_probe.py`
+- **Spec:**
+  1. Persist saved endpoints in `~/.deskai/endpoints.json` (`ENDPOINTS_FILE`) with Windows DPAPI encryption for API keys, masked metadata in list responses, and `"endpoints.json"` / `"endpoints.json.tmp"` protected in `safety._PRIVATE_PARTS`.
+  2. Upgrade `probe.check_all()` to accept explicit `(base_url, api_key, model)`, run a direct `model` completion check against the exact model ID first (distinguishing auth vs. model-not-found errors and short-circuiting on fatal failures), then test `streaming`, `tool calling`, and `vision`.
+  3. Add **Saved endpoints** UI in Settings → Model with Save Current, New/Edit/Delete, Use, and per-endpoint inline **Test** results, plus live form testing under Connection.
+
+---
+
+## Phase 21: Live Model Switching, Auto-Capabilities & Spotlight `/model`
+
+**Goal:** Eliminate restarts when switching models/endpoints, auto-apply probed capabilities, and allow instant model switching from Spotlight or voice.
+
+- **Files:** `agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/endpoints.py`, `app/src/settings.ts`, `app/src/command.ts`, `agent/tests/test_live_model_switch.py`
+- **Spec:**
+  1. **Live Model Hot-Swap:** Add `set_model_live` over `bus.py` so switching `DESKAI_BASE_URL`, `DESKAI_API_KEY`, `DESKAI_MODEL`, `DESKAI_VISION`, or `DESKAI_TOOL_MODE` (or clicking **Use** on a Saved Endpoint) reconfigures `brain.client` and `settings` live without restarting the Python sidecar (while persisting to `.env` via `settings_save`).
+  2. **One-Click Auto-Apply Probe Capabilities:** Under probe results (both Connection and per-endpoint), show an **Apply detected capabilities** button whenever `tool calling` or `vision` results differ from the current settings, toggling `DESKAI_TOOL_MODE` (`native` / `json`) and `DESKAI_VISION` (`1` / `0`) cleanly.
+  3. **Spotlight `/model` & Voice Model Switch:** Intercept `/model <name>` (and bare `/model` to list) plus explicit voice phrases (*"switch model to <name>"*) in `Agent.start_command()` with zero LLM tokens, activating the matching Saved Endpoint live with spoken + dock confirmation.
+
+---
+
+## Phase 22: Profile-Linked Endpoints, Auto-Fallback & Cloud Audio Tests
+
+**Goal:** Let profiles switch across different API-keyed providers cleanly, survive transient provider outages via an automatic fallback endpoint, and add connection tests for Cloud TTS/STT.
+
+- **Files:** `agent/src/deskai/profiles.py`, `agent/src/deskai/brain.py`, `agent/src/deskai/probe.py`, `agent/src/deskai/config.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_fallback_and_audio_probe.py`
+- **Spec:**
+  1. **Profile → Saved Endpoint Binding:** Add optional `endpoint_id` field to profiles in `profiles.py` and the Profile Editor in Settings → General so a profile can select any Saved Endpoint (inheriting its `base_url`, decrypted `api_key`, and `model` live on switch).
+  2. **Automatic Fallback Endpoint:** Add `DESKAI_FALLBACK_ENDPOINT_ID` (selectable in Settings → Model from Saved Endpoints). In `brain.think()`, if the primary endpoint raises `ModelTimeout`, HTTP `429`, or `5xx` after retry, automatically fail over to the fallback endpoint for that turn and emit a non-intrusive dock/caption notice.
+  3. **Cloud TTS & STT Test Buttons:** Add `probe_tts` and `probe_stt` handlers in `probe.py` / `agent.py` and **Test** buttons in Settings → Voice (Cloud voice) and Settings → Listening (Cloud transcription) that verify endpoint reachability, API key auth, model ID, and (for TTS) voice ID with clear error messages.
+
+---
+
+## Phase 23: Smart/Vision Model Routing & Per-Model Cost Telemetry
+
+**Goal:** Let users split fast everyday commands from heavy/vision tasks across saved endpoints, and track token usage and estimated cost per model.
+
+- **Files:** `agent/src/deskai/config.py`, `agent/src/deskai/brain.py`, `agent/src/deskai/agent.py`, `agent/src/deskai/endpoints.py`, `agent/src/deskai/telemetry.py`, `agent/src/deskai/bus.py`, `app/src/settings.ts`, `app/src/settings.css`, `agent/tests/test_routing_and_cost.py`
+- **Spec:**
+  1. **Vision / Heavy Endpoint Selector:** Expose `DESKAI_VISION_ENDPOINT_ID` / `DESKAI_VISION_MODEL` in Settings → Model (picking from Saved Endpoints or custom model ID) so vision turns and complex multi-step workflows can automatically use a stronger model while simple direct-tool commands stay on the fast primary model.
+  2. **Per-Model Telemetry & Optional Pricing:** Record `model` and `endpoint_id` in `~/.deskai/telemetry.jsonl` per turn. Allow optional `input_cost_per_1m` / `output_cost_per_1m` fields on Saved Endpoints. Render a compact per-model breakdown (turns, tokens, cache hit %, estimated cost) in Settings → Activity.
+
+---
+
+## Phase 24: Settings UI Modularization
+
+**Goal:** Refactor the ~3,500-line `app/src/settings.ts` monolith into clean, maintainable per-page TypeScript modules without changing user-facing behavior or visual design.
+
+- **Files:** `app/src/settings.ts`, `app/src/settings/*.ts` (new modules: `state.ts`, `bus.ts`, `model.ts`, `general.ts`, `voice.ts`, `listening.ts`, `privacy.ts`, `workflows.ts`, `memory.ts`, `schedules.ts`, `integrations.ts`, `activity.ts`, `about.ts`)
+- **Spec:**
+  1. Extract shared state, types, DOM helpers, and WebSocket message dispatch into `app/src/settings/state.ts` and `app/src/settings/bus.ts`.
+  2. Split each Settings page's renderer and event handlers into its own module under `app/src/settings/`.
+  3. Preserve focus & scroll position during live updates (e.g., typing in editors while background WebSocket events arrive) and verify `npx tsc --noEmit` and `npm run build` pass cleanly with zero regressions.
+
+---
+
+## Recommended Remaining Execution Order
+
+Execute remaining `Not Started` phases one per session in this order:
+**Phase 21 → Phase 22 → Phase 23 → Phase 24 → Phase 5 (CI, First-Run Onboarding & Distribution)**

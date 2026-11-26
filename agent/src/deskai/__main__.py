@@ -22,12 +22,22 @@ def main() -> None:
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
-    sys.stdout.reconfigure(encoding="utf-8")
+    handlers: list[logging.Handler] = [logging.FileHandler(DATA_DIR / "deskai.log", encoding="utf-8")]
+    if sys.stdout is not None:
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        handlers.insert(0, logging.StreamHandler(sys.stdout))
+    from .safety import SecretRedactingFilter
+
+    redactor = SecretRedactingFilter()
+    for handler in handlers:
+        handler.addFilter(redactor)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname).1s %(name)s: %(message)s", datefmt="%H:%M:%S",
-        handlers=[logging.StreamHandler(sys.stdout),
-                  logging.FileHandler(DATA_DIR / "deskai.log", encoding="utf-8")],
+        handlers=handlers,
     )
     for noisy in ("httpx", "websockets", "faster_whisper", "comtypes"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

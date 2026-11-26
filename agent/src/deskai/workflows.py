@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import os
+import queue
 import re
 import threading
 import time
@@ -34,6 +35,7 @@ from typing import Any, Callable
 
 from . import brain
 from . import config as _config
+from .awake import display_awake
 from .bus import bus
 from .tools.base import COM_POOL
 from .tools.browser import bridge as browser_bridge
@@ -472,6 +474,8 @@ class WorkflowRecorder:
         self._key_listener = None
         self._poll_stop = threading.Event()
         self._poll_thread: threading.Thread | None = None
+        self._hook_queue: queue.Queue[tuple[Any, ...]] | None = None
+        self._hook_thread: threading.Thread | None = None
         self.pending_draft: dict[str, Any] | None = None
 
     @property
@@ -508,6 +512,7 @@ class WorkflowRecorder:
         self._events.append(event)
         count = len(self._events)
         bus.recording(True, events=count, status=f"Recording · {count}")
+        browser_bridge.set_recording(True, events=count)
 
     def _flush_typing_locked(self) -> None:
         if not self._type_buf and not self._type_redacted:
@@ -562,9 +567,28 @@ class WorkflowRecorder:
                 self._last_url = url
                 self._append_locked({"type": "url_change", "url": url, "window": fg or self._last_window})
 
-    def _poll_loop(self) -> None:
-        while not self._poll_stop.wait(0.5):
+    def _poll_loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.wait(0.5):
             self._check_window_transition()
+
+    def _hook_worker(self, stop_event: threading.Event, q: queue.Queue[tuple[Any, ...]]) -> None:
+        while not stop_event.is_set() or not q.empty():
+            try:
+                item = q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            try:
+                kind = item[0]
+                if kind == "click":
+                    self.record_click(item[1], item[2], item[3])
+                elif kind == "key_press":
+                    self.record_key_press(special=item[1], char=item[2])
+                elif kind == "key_release":
+                    self.record_key_release(special=item[1])
+            except Exception:  # noqa: BLE001
+                log.exception("workflow hook worker failed")
 
     def start(self) -> bool:
         with self._lock:
@@ -582,12 +606,24 @@ class WorkflowRecorder:
             self._type_control = None
             self._type_window = ""
             self.pending_draft = None
-            self._poll_stop.clear()
+            stop_event = threading.Event()
+            self._poll_stop = stop_event
+            hook_queue: queue.Queue[tuple[Any, ...]] = queue.Queue(maxsize=512)
+            self._hook_queue = hook_queue
 
+        display_awake.acquire("workflow_recording")
         bus.recording(True, events=0, status="Recording")
+        browser_bridge.set_recording(True, events=0)
         self._check_window_transition(force_url=True)
 
         if self._start_hooks:
+            self._hook_thread = threading.Thread(
+                target=self._hook_worker,
+                args=(stop_event, hook_queue),
+                name="wf-hook-worker",
+                daemon=True,
+            )
+            self._hook_thread.start()
             try:
                 from pynput import keyboard, mouse
 
@@ -602,7 +638,12 @@ class WorkflowRecorder:
                 self._key_listener.start()
             except Exception as exc:  # noqa: BLE001
                 log.warning("Could not start pynput workflow hooks: %s", exc)
-            self._poll_thread = threading.Thread(target=self._poll_loop, name="wf-record", daemon=True)
+            self._poll_thread = threading.Thread(
+                target=self._poll_loop,
+                args=(stop_event,),
+                name="wf-record",
+                daemon=True,
+            )
             self._poll_thread.start()
         return True
 
@@ -617,6 +658,17 @@ class WorkflowRecorder:
                     listener.stop()
                 except Exception:  # noqa: BLE001
                     pass
+        hq = self._hook_queue
+        ht = self._hook_thread
+        self._hook_queue = None
+        self._hook_thread = None
+        if hq is not None:
+            try:
+                hq.put_nowait(None)  # type: ignore[arg-type]
+            except queue.Full:
+                pass
+        if ht is not None and ht.is_alive():
+            ht.join(timeout=1.5)
         with self._lock:
             if not self._recording:
                 return []
@@ -625,16 +677,27 @@ class WorkflowRecorder:
             raw = list(self._events)
             self._events = []
             self._pressed_mods.clear()
+        display_awake.release("workflow_recording")
         bus.recording(False, events=0, status="")
+        browser_bridge.set_recording(False, events=0)
         return sanitize_trace(raw)
 
     # -- event handlers (also callable directly from unit tests) -----------
+
+    def _enqueue_hook(self, item: tuple[Any, ...]) -> None:
+        q = self._hook_queue
+        if q is None:
+            return
+        try:
+            q.put_nowait(item)
+        except queue.Full:
+            pass
 
     def _on_click(self, x: int, y: int, button: Any, pressed: bool) -> None:
         if not pressed:
             return
         btn_name = getattr(button, "name", str(button)).lower()
-        self.record_click(int(x), int(y), btn_name)
+        self._enqueue_hook(("click", int(x), int(y), btn_name))
 
     def record_click(self, x: int, y: int, button: str = "left") -> None:
         if not self.active:
@@ -683,11 +746,11 @@ class WorkflowRecorder:
 
     def _on_key_press(self, key: Any) -> None:
         special, char = self._key_name(key)
-        self.record_key_press(special=special, char=char)
+        self._enqueue_hook(("key_press", special, char))
 
     def _on_key_release(self, key: Any) -> None:
         special, _ = self._key_name(key)
-        self.record_key_release(special=special)
+        self._enqueue_hook(("key_release", special))
 
     def record_key_press(self, *, special: str | None = None, char: str | None = None) -> None:
         if not self.active:
@@ -766,7 +829,7 @@ class WorkflowRecorder:
 
 # ------------------------------------------------------------------ LLM Distillation
 
-DISTILL_SYSTEM = """You distill a recorded Windows desktop demonstration trace into a flexible, adaptive Deskai workflow JSON.
+DISTILL_SYSTEM = """You distill a recorded Windows desktop demonstration trace into a flexible, adaptive Alpha workflow JSON.
 
 Rules:
 1. Return ONLY a single valid JSON object with keys:

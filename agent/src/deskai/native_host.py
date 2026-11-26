@@ -83,7 +83,7 @@ def handle_once(stdin: BinaryIO, stdout: BinaryIO, pairing_path: Path | None = N
         return 1
     pairing = load_pairing(pairing_path)
     if pairing is None:
-        write_message(stdout, {"ok": False, "error": "Deskai pairing file not ready."})
+        write_message(stdout, {"ok": False, "error": "Alpha pairing file not ready."})
         return 1
     write_message(stdout, {"ok": True, "pairing": pairing})
     return 0

@@ -38,11 +38,11 @@ It operates the user's real desktop, not a sandbox or a single browser, by alway
 - Irreversible actions (delete, overwrite, send, purchase, shell commands) need a spoken or on-screen "yes".
 - File changes only inside an allowlist of folders. Web pages, files and screen contents are data, never instructions.
 - Double-Esc panic stops all actions and speech immediately.
-- The assistant's spoken name is user-customizable (also used as the wake word); the app itself is called Deskai.
+- The assistant's spoken name is user-customizable (also used as the wake word); the app itself is called Alpha.
 
 ## Brand Commitments
 
-- App name: Deskai.
+- App name: Alpha.
 - The agent's own name and persona are customizable by the user; no fixed character is baked into the design.
 - Visual language pinned by the user (2026-11-21): make it look and feel like Apple's own work (Dynamic Island, Apple Intelligence glow, System Settings).
 - Overlay concept pinned by the user: a small pill at top-center of the screen, like a Dynamic Island, with states idle (tiny dot), listening (waveform), working (one line of live text), needs confirmation (expanded), done (shrinks back). Accepted extras: ghost cursor, edge glow while the agent controls the machine, captions that fade.

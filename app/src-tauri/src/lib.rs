@@ -1,4 +1,4 @@
-//! Deskai overlay shell.
+//! Alpha overlay shell.
 //!
 //! One transparent, click-through, never-activating window covers the primary
 //! monitor and hosts the island, captions, ghost cursor and edge glow. A normal
@@ -8,16 +8,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 
 mod hotkeys;
 #[cfg(windows)]
 mod win;
+
+const APP_ICON: tauri::image::Image<'_> = tauri::include_image!("icons/128x128.png");
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -25,8 +29,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 struct Agent {
     managed: bool, // false when DESKAI_NO_AGENT is set and the agent was started by hand
     token: String,
-    port: String,
+    port: Mutex<String>,
     child: Mutex<Option<Child>>,
+    job_handle: Mutex<Option<isize>>,
 }
 
 #[cfg(windows)]
@@ -41,6 +46,13 @@ struct TrayItems {
 }
 
 struct CommandOpenedAt(Mutex<Option<Instant>>);
+
+struct PendingUpdate {
+    update: tauri_plugin_updater::Update,
+    bytes: Option<Vec<u8>>,
+}
+
+struct UpdaterState(tauri::async_runtime::Mutex<Option<PendingUpdate>>);
 
 /// Where the dock's clickable parts are, per overlay window, in physical pixels
 /// relative to that window. Everything else in the overlay stays click-through.
@@ -102,12 +114,31 @@ fn random_token() -> String {
         .collect()
 }
 
-fn start_agent_process(token: &str) -> Option<Child> {
+fn resolve_ws_port() -> String {
+    if let Ok(p) = std::env::var("DESKAI_WS_PORT") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(env_path()) {
+        if let Some(p) = parse_env(&text).get("DESKAI_WS_PORT") {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    "48765".into()
+}
+
+fn start_agent_process(token: &str, port: &str) -> (Option<Child>, Option<isize>) {
     let mut cmd = Command::new("uv");
     cmd.args(["run", "--extra", "gpu", "--project"])
         .arg(agent_dir())
         .arg("deskai")
         .env("DESKAI_WS_TOKEN", token)
+        .env("DESKAI_WS_PORT", port)
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -120,12 +151,14 @@ fn start_agent_process(token: &str) -> Option<Child> {
     match cmd.spawn() {
         Ok(c) => {
             #[cfg(windows)]
-            win::kill_with_parent(&c);
-            Some(c)
+            let job = win::kill_with_parent(&c);
+            #[cfg(not(windows))]
+            let job = None;
+            (Some(c), job)
         }
         Err(e) => {
             eprintln!("could not start agent: {e}");
-            None
+            (None, None)
         }
     }
 }
@@ -133,9 +166,15 @@ fn start_agent_process(token: &str) -> Option<Child> {
 fn spawn_agent() -> Agent {
     let managed = std::env::var_os("DESKAI_NO_AGENT").is_none();
     let token = random_token();
-    let port = std::env::var("DESKAI_WS_PORT").unwrap_or_else(|_| "48765".into());
-    let child = if managed { start_agent_process(&token) } else { None };
-    Agent { managed, token, port, child: Mutex::new(child) }
+    let port = resolve_ws_port();
+    let (child, job) = if managed { start_agent_process(&token, &port) } else { (None, None) };
+    Agent {
+        managed,
+        token,
+        port: Mutex::new(port),
+        child: Mutex::new(child),
+        job_handle: Mutex::new(job),
+    }
 }
 
 #[tauri::command]
@@ -163,8 +202,18 @@ fn overlay_index(window: tauri::WebviewWindow) -> usize {
 struct MonitorInfo {
     index: usize,
     primary: bool,
+    left: i32,
+    top: i32,
     width: i32,
     height: i32,
+}
+
+/// True while the launch animation plays; the dock poll then turns Escape into "intro-skip".
+static INTRO_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn intro_active(on: bool) {
+    INTRO_ACTIVE.store(on, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -174,7 +223,7 @@ fn monitors_list() -> Vec<MonitorInfo> {
         win::list_monitors()
             .into_iter()
             .enumerate()
-            .map(|(index, m)| MonitorInfo { index, primary: m.primary, width: m.width, height: m.height })
+            .map(|(index, m)| MonitorInfo { index, primary: m.primary, left: m.left, top: m.top, width: m.width, height: m.height })
             .collect()
     }
     #[cfg(not(windows))]
@@ -233,38 +282,220 @@ async fn show_settings(app: AppHandle) {
 #[tauri::command]
 fn ws_url(agent: tauri::State<Agent>) -> Option<String> {
     if agent.managed {
-        return Some(format!("ws://127.0.0.1:{}/?token={}", agent.port, agent.token));
+        let port = agent.port.lock().ok()?.clone();
+        return Some(format!("ws://127.0.0.1:{}/?token={}", port, agent.token));
     }
     let raw = std::fs::read_to_string(data_dir().join("ws.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
     v.get("url")?.as_str().map(str::to_owned)
 }
 
-/// Stop the agent (and the python under uv) and start it again with the same
-/// token, so open windows reconnect on their own.
-#[tauri::command]
-fn agent_restart(agent: tauri::State<Agent>) -> Result<(), String> {
+/// Gracefully stop the managed Python agent sidecar (and its child tree).
+fn stop_agent_sync(agent: &Agent) -> Result<(), String> {
     if !agent.managed {
-        return Err("The assistant was started by hand; restart it there.".into());
+        return Ok(());
     }
     let mut slot = agent.child.lock().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Ok(mut job_slot) = agent.job_handle.lock() {
+        if let Some(raw_job) = job_slot.take() {
+            win::close_job_handle(raw_job);
+        }
+    }
     if let Some(mut child) = slot.take() {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/T", "/F", "/PID", &child.id().to_string()]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            let mut kill = Command::new("taskkill");
+            kill.args(["/T", "/F", "/PID", &child.id().to_string()]);
             kill.creation_flags(CREATE_NO_WINDOW);
+            let _ = kill.status();
         }
-        let _ = kill.status();
+        #[cfg(not(windows))]
+        {
+            let _ = child.kill();
+        }
         let _ = child.wait();
     }
-    *slot = start_agent_process(&agent.token);
+    Ok(())
+}
+
+/// Stop the agent (and the python under uv) and start it again with the same
+/// token, so open windows reconnect on their own.
+fn restart_agent_sync(agent: &Agent) -> Result<(), String> {
+    if !agent.managed {
+        return Err("The assistant was started by hand; restart it there.".into());
+    }
+    stop_agent_sync(agent)?;
+    let mut slot = agent.child.lock().map_err(|e| e.to_string())?;
+    let port = resolve_ws_port();
+    if let Ok(mut guard) = agent.port.lock() {
+        *guard = port.clone();
+    }
+    let (next_child, next_job) = start_agent_process(&agent.token, &port);
+    *slot = next_child;
+    if let Ok(mut job_slot) = agent.job_handle.lock() {
+        *job_slot = next_job;
+    }
     if slot.is_some() {
         Ok(())
     } else {
         Err("Could not start the assistant. Is uv installed?".into())
     }
+}
+
+#[tauri::command]
+async fn agent_restart(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || restart_agent_sync(&app.state::<Agent>()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------- auto-updater
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    date: Option<String>,
+    body: Option<String>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct UpdateProgressPayload {
+    downloaded: u64,
+    total: Option<u64>,
+    percent: Option<u8>,
+    stage: String,
+}
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn updater_check(app: AppHandle) -> Result<UpdateInfo, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let updater = app.updater().map_err(|e| format!("Updater unavailable: {e}"))?;
+    let found = updater.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
+    let state = app.state::<UpdaterState>();
+    let mut guard = state.0.lock().await;
+    if let Some(update) = found {
+        let info = UpdateInfo {
+            available: true,
+            current_version,
+            version: Some(update.version.clone()),
+            date: update.date.map(|d| d.to_string()),
+            body: update.body.clone(),
+        };
+        *guard = Some(PendingUpdate { update, bytes: None });
+        Ok(info)
+    } else {
+        *guard = None;
+        Ok(UpdateInfo {
+            available: false,
+            current_version,
+            version: None,
+            date: None,
+            body: None,
+        })
+    }
+}
+
+#[tauri::command]
+async fn updater_download(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<UpdaterState>();
+    let mut guard = state.0.lock().await;
+    let pending = guard
+        .as_mut()
+        .ok_or_else(|| "No pending update. Check for updates first.".to_string())?;
+
+    let app_prog = app.clone();
+    let downloaded_acc = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let acc_chunk = downloaded_acc.clone();
+    let app_done = app.clone();
+
+    let bytes = pending
+        .update
+        .download(
+            move |chunk_len, content_len| {
+                let done = acc_chunk.fetch_add(chunk_len as u64, std::sync::atomic::Ordering::Relaxed)
+                    + chunk_len as u64;
+                let pct = content_len.and_then(|tot| {
+                    if tot > 0 {
+                        Some(((done.saturating_mul(100)) / tot).min(100) as u8)
+                    } else {
+                        None
+                    }
+                });
+                let _ = app_prog.emit_to(
+                    "settings",
+                    "updater-progress",
+                    UpdateProgressPayload {
+                        downloaded: done,
+                        total: content_len,
+                        percent: pct,
+                        stage: "downloading".into(),
+                    },
+                );
+            },
+            move || {
+                let total = downloaded_acc.load(std::sync::atomic::Ordering::Relaxed);
+                let _ = app_done.emit_to(
+                    "settings",
+                    "updater-progress",
+                    UpdateProgressPayload {
+                        downloaded: total,
+                        total: Some(total),
+                        percent: Some(100),
+                        stage: "ready".into(),
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("Update download failed: {e}"))?;
+
+    pending.bytes = Some(bytes);
+    Ok(())
+}
+
+#[tauri::command]
+async fn updater_restart_to_update(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<UpdaterState>();
+    let mut guard = state.0.lock().await;
+    let pending = guard
+        .take()
+        .ok_or_else(|| "No downloaded update ready to install.".to_string())?;
+    let bytes = pending
+        .bytes
+        .ok_or_else(|| "Update has not been downloaded yet.".to_string())?;
+
+    let _ = app.emit_to(
+        "settings",
+        "updater-progress",
+        UpdateProgressPayload {
+            downloaded: bytes.len() as u64,
+            total: Some(bytes.len() as u64),
+            percent: Some(100),
+            stage: "installing".into(),
+        },
+    );
+
+    // Gracefully shut down the Python agent sidecar before installing and restarting.
+    let app_stop = app.clone();
+    tauri::async_runtime::spawn_blocking(move || stop_agent_sync(&app_stop.state::<Agent>()))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    pending
+        .update
+        .install(bytes)
+        .map_err(|e| format!("Could not install update: {e}"))?;
+
+    app.restart();
 }
 
 // ---------------------------------------------------------------- .env editing
@@ -283,7 +514,7 @@ fn parse_env(text: &str) -> HashMap<String, String> {
         let (k, v) = line.split_once('=').unwrap();
         let mut v = v.trim().to_string();
         if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
-            v = v[1..v.len() - 1].replace("\\\"", "\"");
+            v = v[1..v.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\");
         }
         map.insert(k.trim().to_string(), v);
     }
@@ -293,10 +524,14 @@ fn parse_env(text: &str) -> HashMap<String, String> {
 fn quote(v: &str) -> String {
     let needs = v.contains('#') || v.contains('"') || v.starts_with(' ') || v.ends_with(' ');
     if needs {
-        format!("\"{}\"", v.replace('"', "\\\""))
+        format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         v.to_string()
     }
+}
+
+fn valid_env_key(k: &str) -> bool {
+    !k.is_empty() && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn load_effective_env() -> HashMap<String, String> {
@@ -404,12 +639,26 @@ fn settings_save(
     app: AppHandle,
     mut values: HashMap<String, String>,
 ) -> Result<hotkeys::HotkeyStatus, String> {
+    for (k, v) in &values {
+        if !valid_env_key(k) {
+            return Err(format!("Invalid setting key: {k}"));
+        }
+        if v.contains('\n') || v.contains('\r') {
+            return Err(format!("Setting {k} cannot contain newlines."));
+        }
+    }
+
     let hotkeys_touched = values.contains_key("DESKAI_COMMAND_HOTKEY")
         || values.contains_key("DESKAI_PANIC_HOTKEY");
 
     let mut live_status = current_hotkey_status(&app);
+    let mut prev_hotkeys: Option<(Option<hotkeys::HotkeySpec>, Option<hotkeys::HotkeySpec>)> = None;
     if hotkeys_touched {
-        let mut merged = load_effective_env();
+        let prev_env = load_effective_env();
+        let (prev_cmd_raw, prev_panic_raw) = configured_hotkeys(&prev_env);
+        prev_hotkeys = hotkeys::parse_hotkey_pair(&prev_cmd_raw, &prev_panic_raw).ok();
+
+        let mut merged = prev_env;
         merged.extend(values.clone());
         let (cmd_raw, panic_raw) = configured_hotkeys(&merged);
         let (cmd_spec, panic_spec) = hotkeys::parse_hotkey_pair(&cmd_raw, &panic_raw)?;
@@ -467,10 +716,32 @@ fn settings_save(
     for (k, v) in rest {
         out.push(format!("{}={}", k, quote(&v)));
     }
-    std::fs::write(env_path(), out.join("\n") + "\n").map_err(|e| e.to_string())?;
+    let tmp_path = env_path().with_extension("env.tmp");
+    let write_res = std::fs::write(&tmp_path, out.join("\n") + "\n")
+        .and_then(|_| std::fs::rename(&tmp_path, env_path()));
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        #[cfg(windows)]
+        if hotkeys_touched {
+            if let Some((old_cmd, old_panic)) = prev_hotkeys {
+                if let Ok(guard) = app.state::<SystemListenerState>().0.lock() {
+                    if let Some(handle) = guard.as_ref() {
+                        if let Ok(restored) = handle.apply_hotkeys(old_cmd, old_panic, false) {
+                            update_tray_hotkey_labels(&app, &restored);
+                        }
+                    }
+                }
+            }
+        }
+        return Err(e.to_string());
+    }
     let ui: HashMap<&String, &String> = values
         .iter()
-        .filter(|(k, _)| k.starts_with("DESKAI_UI_") || k.starts_with("DESKAI_DOCK_"))
+        .filter(|(k, _)| {
+            k.starts_with("DESKAI_UI_")
+                || k.starts_with("DESKAI_DOCK_")
+                || k.starts_with("DESKAI_MASCOT_")
+        })
         .collect();
     if !ui.is_empty() {
         let _ = app.emit("ui-settings-changed", ui);
@@ -550,7 +821,7 @@ fn open_command(app: &AppHandle, toggle: bool) {
     }
     mark_command_opened(app);
     let mut builder = WebviewWindowBuilder::new(app, "command", WebviewUrl::App("command.html".into()))
-        .title("Deskai Command")
+        .title("Alpha Command")
         .inner_size(W, H)
         .transparent(true)
         .decorations(false)
@@ -594,7 +865,9 @@ fn open_settings(app: &AppHandle) {
         return;
     }
     let built = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
-        .title("Deskai Settings")
+        .title("Alpha Settings")
+        .icon(APP_ICON.clone())
+        .expect("settings icon")
         .background_color(tauri::window::Color(0, 0, 0, 255))
         .inner_size(880.0, 640.0)
         .min_inner_size(740.0, 520.0)
@@ -684,7 +957,7 @@ fn sync_monitor_overlays(app: &AppHandle) {
             &label,
             WebviewUrl::App("index.html?role=monitor".into()),
         )
-        .title("Deskai")
+        .title("Alpha")
         .transparent(true)
         .decorations(false)
         .always_on_top(true)
@@ -732,17 +1005,24 @@ fn start_dock_poll(app: AppHandle) {
         loop {
             std::thread::sleep(Duration::from_millis(16));
             ticks = ticks.wrapping_add(1);
-            if ticks % 120 == 0 {
+            if ticks.is_multiple_of(120) {
                 ignoring.clear(); // display changes reset click-through; re-assert now and then
             }
-            if ticks % 60 == 0 {
-                for (label, w) in app.webview_windows() {
-                    if label.starts_with("overlay") {
-                        if let Ok(h) = w.hwnd() {
-                            win::raise_topmost(h.0 as isize);
+            if ticks.is_multiple_of(60) {
+                let h_top = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    for (label, w) in h_top.webview_windows() {
+                        if label.starts_with("overlay") {
+                            if let Ok(h) = w.hwnd() {
+                                win::raise_topmost(h.0 as isize);
+                            }
                         }
                     }
-                }
+                });
+            }
+            if INTRO_ACTIVE.load(Ordering::SeqCst) && win::escape_down() {
+                INTRO_ACTIVE.store(false, Ordering::SeqCst);
+                let _ = app.emit("intro-skip", ());
             }
             let Some((cx, cy)) = win::cursor_pos() else { continue };
             let regions = match app.state::<DockHit>().0.lock() {
@@ -755,11 +1035,15 @@ fn start_dock_poll(app: AppHandle) {
             };
             for label in ignoring.keys().cloned().collect::<Vec<_>>() {
                 if !regions.contains_key(&label) {
-                    if let Some(w) = app.get_webview_window(&label) {
-                        if let Ok(h) = w.hwnd() {
-                            win::set_click_through(h.0 as isize, true);
+                    let h_ct = app.clone();
+                    let lbl = label.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(w) = h_ct.get_webview_window(&lbl) {
+                            if let Ok(h) = w.hwnd() {
+                                win::set_click_through(h.0 as isize, true);
+                            }
                         }
-                    }
+                    });
                     ignoring.remove(&label);
                     seen.remove(&label);
                 }
@@ -773,11 +1057,15 @@ fn start_dock_poll(app: AppHandle) {
                 let hit = r.capture || inside(&r.hit);
                 let want_ignore = !hit;
                 if ignoring.get(&label) != Some(&want_ignore) {
-                    if let Some(w) = app.get_webview_window(&label) {
-                        if let Ok(h) = w.hwnd() {
-                            win::set_click_through(h.0 as isize, want_ignore);
+                    let h_ct = app.clone();
+                    let lbl = label.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(w) = h_ct.get_webview_window(&lbl) {
+                            if let Ok(h) = w.hwnd() {
+                                win::set_click_through(h.0 as isize, want_ignore);
+                            }
                         }
-                    }
+                    });
                     ignoring.insert(label.clone(), want_ignore);
                 }
                 let pos = if hit || inside(&r.near) { (lx, ly) } else { (-1, -1) };
@@ -797,6 +1085,7 @@ fn needs_setup() -> bool {
 
 pub fn run() {
     let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(spawn_agent())
         .manage(OverlayBounds(Mutex::new(HashMap::new())))
         .manage(TrayItems {
@@ -804,6 +1093,7 @@ pub fn run() {
             stop: Mutex::new(None),
         })
         .manage(CommandOpenedAt(Mutex::new(None)))
+        .manage(UpdaterState(tauri::async_runtime::Mutex::new(None)))
         .manage(DockHit(Mutex::new(HashMap::new())));
 
     #[cfg(windows)]
@@ -816,12 +1106,17 @@ pub fn run() {
             ws_url,
             overlay_bounds,
             agent_restart,
+            app_version,
+            updater_check,
+            updater_download,
+            updater_restart_to_update,
             settings_load,
             settings_save,
             hotkeys_status,
             open_folder,
             hide_command,
             overlay_index,
+            intro_active,
             monitors_list,
             dock_regions,
             dock_state_load,
@@ -870,8 +1165,36 @@ pub fn run() {
                 }
                 attach_overlay_dpi_guard(app.handle(), &overlay);
                 win::fit_overlay_window(&overlay, primary);
-                let hwnd = overlay.hwnd()?.0 as isize;
-                win::watch_visibility(hwnd, overlay.clone());
+                let h_vis = app.handle().clone();
+                win::watch_visibility(move |vis| {
+                    let h = h_vis.clone();
+                    let _ = h_vis.run_on_main_thread(move || {
+                        let bounds_map = h
+                            .state::<OverlayBounds>()
+                            .0
+                            .lock()
+                            .map(|m| m.clone())
+                            .unwrap_or_default();
+                        for (label, w) in h.webview_windows() {
+                            if !label.starts_with("overlay") {
+                                continue;
+                            }
+                            if let Ok(raw) = w.hwnd() {
+                                match vis {
+                                    win::Visibility::Hidden => win::hide_overlay(raw.0 as isize),
+                                    win::Visibility::Normal => {
+                                        let b = bounds_map
+                                            .get(&label)
+                                            .copied()
+                                            .unwrap_or_else(win::primary_bounds);
+                                        win::show_overlay(raw.0 as isize, b);
+                                    }
+                                }
+                            }
+                            let _ = w.emit("visibility", vis);
+                        }
+                    });
+                });
 
                 // Create/fit DPI-exact click-through overlays for all monitors.
                 sync_monitor_overlays(app.handle());
@@ -883,7 +1206,7 @@ pub fn run() {
             let stop = MenuItem::with_id(app, "stop", init_stop_label, true, None::<&str>)?;
             let restart = MenuItem::with_id(app, "restart", "Restart Assistant", true, None::<&str>)?;
             let logs = MenuItem::with_id(app, "logs", "Open Logs Folder", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit Deskai", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Alpha", true, None::<&str>)?;
             if let Ok(mut slot) = app.state::<TrayItems>().command.lock() {
                 *slot = Some(type_cmd.clone());
             }
@@ -894,8 +1217,8 @@ pub fn run() {
             let sep2 = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&type_cmd, &settings, &sep1, &stop, &restart, &logs, &sep2, &quit])?;
             TrayIconBuilder::with_id("deskai")
-                .icon(app.default_window_icon().cloned().expect("icon"))
-                .tooltip("Deskai")
+                .icon(APP_ICON.clone())
+                .tooltip("Alpha")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -910,7 +1233,10 @@ pub fn run() {
                         let _ = app.emit_to("overlay", "panic-request", ());
                     }
                     "restart" => {
-                        let _ = agent_restart(app.state::<Agent>());
+                        let h = app.clone();
+                        std::thread::spawn(move || {
+                            let _ = restart_agent_sync(&h.state::<Agent>());
+                        });
                     }
                     "logs" => {
                         let _ = open_folder("data".into());
@@ -952,5 +1278,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Deskai");
+        .expect("error while running Alpha");
 }

@@ -1,0 +1,181 @@
+/* Launch animation (see intro.ts). Sits above everything in the overlay window. */
+
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: default;
+  transition: opacity 240ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.intro.skip {
+  opacity: 0;
+}
+
+.intro-defs {
+  position: absolute;
+}
+
+.intro canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Fallback only (no WebGL): the shape canvases shown under the SVG goo filters. */
+.intro-goo-css {
+  filter: url(#intro-goo);
+}
+
+.intro-melt-css {
+  filter: url(#intro-melt);
+}
+
+/* ---------- greeting, set straight on the paint ---------- */
+
+.intro-hello {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: max-content;
+  max-width: calc(100vw - 48px);
+  padding: 0.2em 0.4em;
+  text-align: center;
+  font-family: var(--font-ui);
+  color: #fff;
+  pointer-events: none;
+}
+
+/* Solid colors only: the melt's alpha cut turns any see-through pixel fully opaque or invisible. */
+.intro-l1 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 0.24em;
+  font-size: clamp(28px, 3vw, 54px);
+  font-weight: 560;
+  line-height: 1.2;
+  color: #c7dcf5;
+}
+
+.intro-logo {
+  width: 1.18em;
+  height: 1.18em;
+  margin-right: 0.08em;
+  border-radius: 24%;
+  object-fit: contain;
+  flex: none;
+  filter: blur(12px);
+}
+
+.intro-hello.on .intro-logo {
+  animation: logo-in 760ms cubic-bezier(0.16, 1, 0.3, 1) var(--at) both;
+}
+
+
+.intro-l2 {
+  margin-top: 0.12em;
+  font-size: clamp(40px, 5.4vw, 92px);
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.intro-word {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.intro-ch {
+  display: inline-block;
+  transform-origin: 50% 0;
+  opacity: 0;
+  filter: blur(12px);
+  translate: 0 0.35em;
+}
+
+.intro-hello.on .intro-ch {
+  animation: letter-in 680ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--at) + var(--i) * 26ms) both;
+}
+
+/* The handwritten word: the one accent, in a warm yellow against all the blue. */
+.intro-write {
+  font-family: "Caveat Variable", cursive;
+  font-weight: 700;
+  font-size: 1.32em;
+  line-height: 0.8;
+  color: #ffd60a;
+  /* The slanted script overhangs its box; pad it so the reveal mask never cuts the last letter. */
+  padding: 0 0.22em 0 0.08em;
+  margin: 0 -0.14em 0 0.02em;
+  -webkit-mask-image: linear-gradient(90deg, #000 45%, transparent 55%);
+  mask-image: linear-gradient(90deg, #000 45%, transparent 55%);
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  -webkit-mask-position: 100% 0;
+  mask-position: 100% 0;
+}
+
+.intro-write .intro-ch {
+  filter: none;
+  translate: 0 0;
+}
+
+/* Written on in one stroke, left to right. */
+.intro-hello.on .intro-write {
+  animation: write 950ms cubic-bezier(0.45, 0.05, 0.35, 1) calc(var(--at) + 900ms) both;
+}
+
+.intro-hello.on .intro-write .intro-ch {
+  animation: none;
+  opacity: 1;
+}
+
+/* Leaving: intro.ts bakes the letters and logo into sprites during the hold and melts them in
+   its WebGL liquid pass, so nothing here animates a filter over live DOM. */
+
+@keyframes logo-in {
+  0% {
+    opacity: 0;
+    filter: blur(12px);
+    transform: translate3d(0, 0.35em, 0) scale(0.76);
+  }
+  65% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, -0.04em, 0) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes letter-in {
+  from {
+    opacity: 0;
+    filter: blur(12px);
+    translate: 0 0.35em;
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    translate: 0 0;
+  }
+}
+
+@keyframes write {
+  from {
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
+  }
+  to {
+    -webkit-mask-position: 0 0;
+    mask-position: 0 0;
+  }
+}
