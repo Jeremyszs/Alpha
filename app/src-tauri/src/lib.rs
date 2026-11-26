@@ -51,6 +51,7 @@ struct CommandOpenedAt(Mutex<Option<Instant>>);
 struct ChatTiming {
     opened: Mutex<Option<Instant>>,
     closed: Mutex<Option<Instant>>,
+    pinned: AtomicBool,
 }
 
 #[derive(serde::Deserialize)]
@@ -950,8 +951,23 @@ fn chat_just_closed(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+fn is_chat_pinned(app: &AppHandle) -> bool {
+    app.state::<ChatTiming>().pinned.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn set_chat_pinned(app: AppHandle, pinned: bool) {
+    app.state::<ChatTiming>().pinned.store(pinned, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn start_chat_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
 #[tauri::command]
 async fn hide_chat(app: AppHandle) {
+    app.state::<ChatTiming>().pinned.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("chat") {
         let _ = w.hide();
     }
@@ -1000,6 +1016,7 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
         .skip_taskbar(true)
         .resizable(false)
         .shadow(false)
+        .visible(false)
         .focused(true);
     if glass {
         builder = builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
@@ -1011,7 +1028,7 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
             let app_blur = app.clone();
             w.on_window_event(move |event| {
                 if let WindowEvent::Focused(false) = event {
-                    if !chat_in_open_grace(&app_blur) {
+                    if !chat_in_open_grace(&app_blur) && !is_chat_pinned(&app_blur) {
                         let _ = w_blur.hide();
                         mark_chat_closed(&app_blur);
                         emit_chat_visibility(&app_blur, false);
@@ -1020,11 +1037,15 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
             });
             #[cfg(windows)]
             if let Ok(raw) = w.hwnd() {
+                win::set_system_backdrop_acrylic(raw.0 as isize, glass);
                 win::set_rounded_corners(raw.0 as isize, glass);
+            }
+            let _ = w.show();
+            #[cfg(windows)]
+            if let Ok(raw) = w.hwnd() {
                 win::focus_command_window(raw.0 as isize);
             }
             let _ = w.set_focus();
-            let _ = w.emit("chat-open", serde_json::json!({ "edge": anchor.edge }));
             emit_chat_visibility(&app, true);
         }
         Err(e) => eprintln!("could not open chat window: {e}"),
@@ -1287,6 +1308,7 @@ pub fn run() {
         .manage(ChatTiming {
             opened: Mutex::new(None),
             closed: Mutex::new(None),
+            pinned: AtomicBool::new(false),
         })
         .manage(UpdaterState(tauri::async_runtime::Mutex::new(None)))
         .manage(DockHit(Mutex::new(HashMap::new())));
@@ -1312,6 +1334,8 @@ pub fn run() {
             hide_command,
             toggle_chat,
             hide_chat,
+            set_chat_pinned,
+            start_chat_drag,
             set_window_glass,
             overlay_index,
             intro_active,

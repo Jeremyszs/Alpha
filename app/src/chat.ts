@@ -1,6 +1,7 @@
 import { applyTheme, deriveTheme } from "./color";
-import { CornerDownLeft, iconSvg, Square, X } from "./icons";
-import { applyFont, applyUiTheme, initUiPrefs, parsePrefs, type UiPrefs } from "./ui-prefs";
+import { CornerDownLeft, iconSvg, Pin, Square, X } from "./icons";
+import { createMascot, type MascotController } from "./mascot";
+import { applyFont, applyUiTheme, DEFAULT_PREFS, initUiPrefs, parsePrefs, type UiPrefs } from "./ui-prefs";
 
 type AgentState = "idle" | "listening" | "working" | "confirm" | "speaking";
 type Decision = "yes" | "no" | "always";
@@ -23,9 +24,11 @@ type Msg =
 const inTauri = "__TAURI_INTERNALS__" in window;
 
 const chatEl = document.getElementById("chat") as HTMLElement;
+const headEl = document.getElementById("head") as HTMLElement;
+const chatMascotEl = document.getElementById("chat-mascot") as HTMLCanvasElement;
 const modePill = document.getElementById("mode-pill") as HTMLSpanElement;
-const stateLabel = document.getElementById("state-label") as HTMLSpanElement;
 const stopBtn = document.getElementById("stop-btn") as HTMLButtonElement;
+const pinBtn = document.getElementById("pin-btn") as HTMLButtonElement;
 const closeBtn = document.getElementById("close-btn") as HTMLButtonElement;
 const progressRail = document.getElementById("progress-rail") as HTMLDivElement;
 const progressFill = document.getElementById("progress-fill") as HTMLDivElement;
@@ -41,24 +44,25 @@ const input = document.getElementById("input") as HTMLTextAreaElement;
 const sendBtn = document.getElementById("send-btn") as HTMLButtonElement;
 
 stopBtn.innerHTML = iconSvg(Square);
+pinBtn.innerHTML = iconSvg(Pin);
 closeBtn.innerHTML = iconSvg(X);
 sendBtn.innerHTML = iconSvg(CornerDownLeft);
 
-const STATE_LABELS: Record<AgentState | "done" | "stopped", string> = {
-  idle: "Ready",
-  listening: "Listening",
-  working: "Working",
-  speaking: "Speaking",
-  confirm: "Needs answer",
-  done: "Done",
-  stopped: "Stopped",
-};
+const mascot: MascotController = createMascot(chatMascotEl, {
+  size: 28,
+  shape: DEFAULT_PREFS.mascotShape,
+  color: DEFAULT_PREFS.mascotColor,
+  mood: "idle",
+  interactive: true,
+});
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let queuedCommand: string | null = null;
 let openedAt = 0;
+let lastAnimAt = performance.now();
 let historyLoaded = false;
+let pinned = false;
 
 let activeStatusEl: HTMLDivElement | null = null;
 let activeAssistantEl: HTMLDivElement | null = null;
@@ -74,6 +78,16 @@ function applyPrefs(prefs: UiPrefs) {
   applyFont(prefs.font);
   applyUiTheme(prefs.theme);
   applyTheme(deriveTheme(prefs.dockColor, prefs.textColor));
+  mascot.setAppearance(prefs.mascotShape, prefs.mascotColor);
+}
+
+function setPinned(next: boolean) {
+  pinned = next;
+  pinBtn.setAttribute("aria-pressed", String(pinned));
+  pinBtn.title = pinned ? "Unpin (auto-close on click outside)" : "Pin open";
+  if (inTauri) {
+    void call("set_chat_pinned", { pinned }).catch(() => undefined);
+  }
 }
 
 async function syncPrefsFromDisk() {
@@ -88,6 +102,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 function hideWindow() {
+  setPinned(false);
   if (inTauri) {
     void call("hide_chat").catch(() => undefined);
   }
@@ -107,12 +122,16 @@ function autoSizeInput() {
 }
 
 function focusComposer(edge?: string) {
-  openedAt = performance.now();
+  const now = performance.now();
+  openedAt = now;
   if (edge) {
     chatEl.dataset.edge = edge;
-    chatEl.style.animation = "none";
-    void chatEl.offsetWidth;
-    chatEl.style.animation = "";
+    if (now - lastAnimAt > 350) {
+      lastAnimAt = now;
+      chatEl.style.animation = "none";
+      void chatEl.offsetWidth;
+      chatEl.style.animation = "";
+    }
   }
   input.focus();
   scrollBottom();
@@ -154,7 +173,7 @@ function setWorkingStatus(text: string) {
 
 function setUiState(next: AgentState | "done" | "stopped") {
   chatEl.dataset.state = next;
-  stateLabel.textContent = STATE_LABELS[next] ?? "Ready";
+  mascot.setMood(next);
   stopBtn.hidden = !(next === "working" || next === "speaking" || next === "listening");
 }
 
@@ -437,6 +456,18 @@ confirmActions.addEventListener("click", (e) => {
   }
 });
 
+headEl.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  if ((e.target as HTMLElement).closest("button")) return;
+  if (inTauri) {
+    void call("start_chat_drag").catch(() => undefined);
+  }
+});
+
+pinBtn.addEventListener("click", () => {
+  setPinned(!pinned);
+});
+
 stopBtn.addEventListener("click", () => {
   sendJson({ type: "panic" });
 });
@@ -459,7 +490,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("blur", () => {
-  if (performance.now() - openedAt < 280) return;
+  if (pinned || performance.now() - openedAt < 280) return;
   hideWindow();
 });
 

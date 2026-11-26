@@ -100,46 +100,29 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 12px 10px 14px;
+  padding: 9px 10px 9px 12px;
   border-bottom: 1px solid var(--hairline);
   flex: none;
+  cursor: grab;
+}
+
+.head:active {
+  cursor: grabbing;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
 }
 
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--blue);
+.chat-mascot {
+  width: 28px;
+  height: 28px;
+  margin: -2px 0 -2px -2px;
   flex: none;
-  transition: background 180ms var(--ease-out), transform 180ms var(--ease-out);
-}
-
-.chat[data-connected="false"] .status-dot {
-  background: var(--muted);
-}
-
-.chat[data-state="working"] .status-dot,
-.chat[data-state="listening"] .status-dot {
-  animation: dot-pulse 1.2s ease-in-out infinite;
-}
-
-.chat[data-state="done"] .status-dot {
-  background: var(--green);
-}
-
-.chat[data-state="confirm"] .status-dot {
-  background: var(--orange);
-}
-
-.chat[data-state="stopped"] .status-dot {
-  background: var(--red);
+  display: block;
 }
 
 @keyframes dot-pulse {
@@ -180,32 +163,18 @@ body {
 .head-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex: none;
 }
 
-.state-label {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.chat[data-state="listening"] .state-label,
-.chat[data-state="working"] .state-label,
-.chat[data-state="speaking"] .state-label {
+.pin-btn[aria-pressed="true"] {
+  background: rgb(0 124 247 / 0.18);
   color: var(--blue);
 }
 
-.chat[data-state="confirm"] .state-label {
-  color: var(--orange);
-}
-
-.chat[data-state="done"] .state-label {
-  color: var(--green);
-}
-
-.chat[data-state="stopped"] .state-label {
-  color: var(--red);
+.pin-btn[aria-pressed="true"]:hover {
+  background: rgb(0 124 247 / 0.28);
+  color: var(--blue);
 }
 
 .icon-btn[hidden] {
