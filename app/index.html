@@ -22,6 +22,13 @@
     <div class="dock" id="dock" data-on="0">
       <div class="dock-stage" id="dock-stage">
         <svg class="dock-edge" id="dock-edge-svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="dock-glass-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="var(--dock-fill)" stop-opacity="0.76" />
+              <stop offset="48%" stop-color="var(--dock-fill)" stop-opacity="0.54" />
+              <stop offset="100%" stop-color="var(--dock-fill)" stop-opacity="0.72" />
+            </linearGradient>
+          </defs>
           <path id="dock-edge" />
         </svg>
 
@@ -33,7 +40,7 @@
         <div class="panel-card" id="panel-card" aria-hidden="true"></div>
 
         <div class="panel" id="panel" data-state="idle" role="status" aria-live="polite">
-          <div class="p-head"><span class="p-brand"><canvas class="p-mascot" id="p-mascot" width="84" height="84" aria-hidden="true"></canvas><b id="p-name">Alpha</b></span><span class="p-mode" id="p-mode" hidden></span><span id="p-state"></span></div>
+          <div class="p-head"><span class="p-brand"><b id="p-name">Alpha</b></span><span class="p-mode" id="p-mode" hidden></span><span id="p-state"></span></div>
           <canvas class="wave" id="wave" width="268" height="30" aria-hidden="true"></canvas>
           <p class="p-line" id="line"></p>
           <p class="p-sub" id="progress"></p>
@@ -52,7 +59,9 @@
           </div>
         </div>
 
-        <button class="seat" id="seat-main" type="button" data-state="idle" aria-label="Alpha" aria-expanded="false"></button>
+        <button class="seat seat-mascot-btn" id="seat-main" type="button" data-state="idle" aria-label="Chat with Alpha" title="Chat with Alpha" aria-expanded="false">
+          <canvas class="seat-mascot" id="seat-mascot" width="72" height="72" aria-hidden="true"></canvas>
+        </button>
         <button class="seat quiet" id="seat-stop" type="button" aria-label="Stop what Alpha is doing" title="Stop"></button>
         <button class="seat quiet" id="seat-settings" type="button" aria-label="Open Alpha settings" title="Settings"></button>
       </div>

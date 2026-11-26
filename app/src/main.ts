@@ -1,12 +1,5 @@
 import {
-  AudioLines,
-  Bell,
-  Check,
-  CircleAlert,
-  CircleDot,
-  Eye,
   iconSvg,
-  Mic,
   Settings,
   Square,
   TriangleAlert,
@@ -64,7 +57,7 @@ const confirmActions = $<HTMLDivElement>("confirm-actions");
 const confirmTarget = $<HTMLParagraphElement>("confirm-target");
 const confirmButtons = [...confirmActions.querySelectorAll("button")];
 const shelf = $<HTMLElement>("shelf");
-const pMascot = $<HTMLCanvasElement>("p-mascot");
+const seatMascot = $<HTMLCanvasElement>("seat-mascot");
 const pMode = $<HTMLSpanElement>("p-mode");
 const pState = $<HTMLSpanElement>("p-state");
 const line = $<HTMLParagraphElement>("line");
@@ -92,16 +85,21 @@ function revealDock() {
   if (intro) return;
   dock.style.opacity = "";
   dock.inert = false;
+  syncMascotPaused();
 }
 
-const mascot: MascotController = createMascot(pMascot, {
-  size: 42,
+const mascot: MascotController = createMascot(seatMascot, {
+  size: 36,
   shape: DEFAULT_PREFS.mascotShape,
   color: DEFAULT_PREFS.mascotColor,
   mood: "idle",
   interactive: false,
 });
 mascot.setPaused(true);
+
+function syncMascotPaused() {
+  mascot.setPaused(!dockHere || overlayHidden || Boolean(intro) || tucked);
+}
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -224,6 +222,7 @@ let pending: { edge: Edge; v: number } | null = null;
 let dragging = false;
 let tucked = false;
 let panelOpen = false;
+let chatOpen = false;
 let pinned = false;
 let dismissed = false;
 let cursor: { x: number; y: number } | null = null;
@@ -282,29 +281,10 @@ function buildHandlePath(center: number, stretch: number, depth = DOCK_WIDTH, ba
   return `M ${pt(HANDLE_START)} C ${pt(HANDLE_C1)} ${pt(HANDLE_C2)} ${pt(HANDLE_END)}`;
 }
 
-const MIC = iconSvg(Mic);
-const BARS = iconSvg(AudioLines);
-const CHECK = iconSvg(Check);
 const STOP = iconSvg(Square, { class: "icon-stop" });
-const ALERT = iconSvg(CircleAlert);
-const CLOCK = iconSvg(Bell);
-const REC = iconSvg(CircleDot);
-const WATCH = iconSvg(Eye);
 const SETTINGS = iconSvg(Settings);
 seatStop.innerHTML = STOP;
 seatSettings.innerHTML = SETTINGS;
-const SEAT_GLYPH: Record<ViewState, string> = {
-  idle: MIC,
-  listening: MIC,
-  working: MIC,
-  speaking: BARS,
-  confirm: ALERT,
-  done: CHECK,
-  stopped: STOP,
-  recording: REC,
-  watching: WATCH,
-  notification: CLOCK,
-};
 const STATE_LABEL: Record<ViewState, string> = {
   idle: "Ready",
   listening: "Listening",
@@ -360,7 +340,7 @@ function render() {
     el.style.opacity = `${uiAlpha}`;
     el.style.pointerEvents = uiAlpha > 0.25 ? "auto" : "none";
   });
-  seatMain.dataset.open = panelOpen ? "1" : "0";
+  seatMain.dataset.open = panelOpen || chatOpen ? "1" : "0";
 
   // 4. Floating notification/status card beside the dock (detached, clean gap)
   const o = clamp(S.open.v, 0, 1.15);
@@ -551,6 +531,8 @@ hookHit.addEventListener("pointerdown", (ev) => {
   }
   dragging = true;
   tucked = false;
+  syncMascotPaused();
+  if (chatOpen && inTauri) void tauriInvoke?.("hide_chat").catch(() => undefined);
   clearIdle();
   S.tuck.to(0, TUCK);
   lastP = alongOf(edge, ev.clientX, ev.clientY);
@@ -662,7 +644,7 @@ function clearIdle() {
 }
 
 function canTuck() {
-  return prefs.autohide && dockHere && !overlayHidden && !intro && !panelOpen && !dragging && !pending && !tucked &&
+  return prefs.autohide && dockHere && !overlayHidden && !intro && !panelOpen && !chatOpen && !dragging && !pending && !tucked &&
     (!wantsPanel() || dismissed) && view !== "done" && view !== "stopped" && !isHoveringDock();
 }
 
@@ -673,6 +655,7 @@ function armIdle() {
     idleTimer = 0;
     if (!canTuck()) return;
     tucked = true;
+    syncMascotPaused();
     idleDelay = 650;
     S.tuck.to(1, TUCK);
     S.peek.to(0, SNAPPY);
@@ -684,6 +667,7 @@ function armIdle() {
 function untuck() {
   if (!tucked && S.tuck.t === 0) return;
   tucked = false;
+  syncMascotPaused();
   idleDelay = 650;
   S.tuck.to(0, TUCK);
   S.peek.to(0, SNAPPY);
@@ -696,7 +680,7 @@ function untuck() {
 
 function onCursor(x: number, y: number) {
   cursor = x < 0 || y < 0 ? null : { x, y };
-  if (panelOpen && cursor) {
+  if (!tucked && dockHere && cursor) {
     const { sx, sy } = scaleXY();
     mascot.setPointer(cursor.x * sx, cursor.y * sy);
   } else {
@@ -989,7 +973,6 @@ function setView(next: ViewState, text = "") {
   view = next;
   panel.dataset.state = next;
   seatMain.dataset.state = next;
-  seatMain.innerHTML = SEAT_GLYPH[next];
   pState.textContent = STATE_LABEL[next];
   mascot.setMood(next);
   if (next === "confirm") lineText = text;
@@ -1012,18 +995,18 @@ function showIdleOrStatus() {
 const wantsPanel = () => view === "listening" || view === "working" || view === "speaking" || view === "confirm" || view === "notification";
 
 function openPanel() {
-  if (!dockHere) return;
+  if (!dockHere || chatOpen) return;
   clearTimeout(closeTimer);
   clearIdle();
   if (!panelOpen) {
     panelOpen = true;
     seatMain.setAttribute("aria-expanded", "true");
-    mascot.setPaused(false);
     mascot.triggerWink();
     S.open.to(1, LIQUID_OPEN);
   }
   if (tucked || S.tuck.t !== 0) {
     tucked = false;
+    syncMascotPaused();
     S.tuck.to(0, TUCK);
     tuckNear = 0;
   }
@@ -1036,8 +1019,7 @@ function closePanel(immediate = false) {
   clearTimeout(closeTimer);
   if (!panelOpen) return;
   panelOpen = false;
-  seatMain.setAttribute("aria-expanded", "false");
-  mascot.setPaused(true);
+  seatMain.setAttribute("aria-expanded", chatOpen ? "true" : "false");
   S.open.to(0, LIQUID_CLOSE);
   reportRegions(true);
   wake();
@@ -1046,6 +1028,10 @@ function closePanel(immediate = false) {
 
 function syncPanelToState() {
   if (!dockHere) return;
+  if (chatOpen) {
+    if (panelOpen) closePanel(true);
+    return;
+  }
   if (wantsPanel()) {
     if (!dismissed) openPanel();
     return;
@@ -1060,7 +1046,50 @@ function syncPanelToState() {
   }, wait);
 }
 
+const CHAT_W = 344;
+const CHAT_H = 436;
+const CHAT_PAD = 8;
+
+function computeChatAnchor(): { x: number; y: number; edge: Edge } {
+  const c = S.pv.t;
+  let cx: number;
+  let cy: number;
+  if (edge === "right") {
+    cx = W - DOCK_WIDTH - PANEL_GAP - CHAT_W + CHAT_PAD;
+    cy = clamp(c - CHAT_H / 2, 4, Math.max(4, H - CHAT_H - 4));
+  } else if (edge === "left") {
+    cx = DOCK_WIDTH + PANEL_GAP - CHAT_PAD;
+    cy = clamp(c - CHAT_H / 2, 4, Math.max(4, H - CHAT_H - 4));
+  } else if (edge === "top") {
+    cx = clamp(c - CHAT_W / 2, 4, Math.max(4, W - CHAT_W - 4));
+    cy = DOCK_WIDTH + PANEL_GAP - CHAT_PAD;
+  } else {
+    cx = clamp(c - CHAT_W / 2, 4, Math.max(4, W - CHAT_W - 4));
+    cy = H - DOCK_WIDTH - PANEL_GAP - CHAT_H + CHAT_PAD;
+  }
+  cx = clamp(cx, 4, Math.max(4, W - CHAT_W - 4));
+  cy = clamp(cy, 4, Math.max(4, H - CHAT_H - 4));
+  const { sx, sy } = scaleXY();
+  const ox = monitorBounds ? monitorBounds.left : 0;
+  const oy = monitorBounds ? monitorBounds.top : 0;
+  return {
+    x: ox + Math.round(cx / sx),
+    y: oy + Math.round(cy / sy),
+    edge,
+  };
+}
+
+seatMain.addEventListener("pointerenter", () => {
+  if (!tucked) mascot.triggerWink();
+});
+
 seatMain.addEventListener("click", () => {
+  mascot.triggerWink();
+  if (inTauri && tauriInvoke) {
+    if (panelOpen) closePanel(true);
+    void tauriInvoke("toggle_chat", { anchor: computeChatAnchor() }).catch(() => undefined);
+    return;
+  }
   if (panelOpen) {
     pinned = false;
     dismissed = wantsPanel();
@@ -1404,6 +1433,7 @@ function applyHosting() {
   }
   pointerOverDock = false;
   cursor = null;
+  syncMascotPaused();
   refreshShelf();
   wake();
 }
@@ -1529,6 +1559,7 @@ function startIntro(tries = 0) {
       intro = null;
       dock.style.opacity = "";
       dock.inert = false;
+      syncMascotPaused();
       void setIntroCapture(false);
       armIdle();
       wake();
@@ -1630,15 +1661,32 @@ async function bindShell() {
   await listen<{ x: number; y: number }>("dock-cursor", (e) => onCursor(e.payload.x, e.payload.y));
   await listen("dock-reset", () => {
     pinned = false;
+    if (chatOpen) void invoke("hide_chat").catch(() => undefined);
     moveTo("right", H / 2);
     untuck();
     saveDock();
   });
+  await listen<{ open: boolean }>("chat-visibility", (e) => {
+    chatOpen = Boolean(e.payload?.open);
+    seatMain.setAttribute("aria-expanded", chatOpen || panelOpen ? "true" : "false");
+    if (chatOpen) {
+      if (panelOpen) closePanel(true);
+      clearIdle();
+      untuck();
+    } else {
+      armIdle();
+    }
+    render();
+    reportRegions(true);
+    wake();
+  });
   await listen<string>("visibility", (e) => {
     overlayHidden = e.payload === "hidden";
     document.body.dataset.visibility = e.payload;
+    if (overlayHidden && chatOpen) void invoke("hide_chat").catch(() => undefined);
     pointerOverDock = false;
     cursor = null;
+    syncMascotPaused();
     refreshShelf();
   });
   await listen("panic-request", () => socket?.send(JSON.stringify({ type: "panic" })));

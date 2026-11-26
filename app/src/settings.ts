@@ -43,7 +43,7 @@ import {
 } from "./settings/state";
 import { voicePage } from "./settings/voice";
 import { workflowsPage } from "./settings/workflows";
-import { applyFont, initUiPrefs } from "./ui-prefs";
+import { applyFont, applyUiTheme, initUiPrefs, normalizeUiTheme } from "./ui-prefs";
 
 // ------------------------------------------------------------------ page registry
 
@@ -65,6 +65,12 @@ const PAGE_MODULES: SettingsPageModule[] = [
 const MODULE_BY_ID = new Map<string, SettingsPageModule>(
   PAGE_MODULES.map((m) => [m.page.id, m]),
 );
+
+const appEl = document.querySelector<HTMLElement>(".app");
+appEl?.addEventListener("pointermove", (e) => {
+  appEl.style.setProperty("--mx", `${e.clientX.toFixed(0)}px`);
+  appEl.style.setProperty("--my", `${e.clientY.toFixed(0)}px`);
+}, { passive: true });
 
 const nav = $<HTMLUListElement>("nav");
 const content = $<HTMLElement>("content");
@@ -183,7 +189,14 @@ content.addEventListener("click", (e) => {
   if (handleConfirmationClick(t)) return;
 
   const seg = t.closest<HTMLButtonElement>(".segmented [data-value]");
-  if (seg) return set(seg.dataset.key!, seg.dataset.value!, true);
+  if (seg) {
+    if (seg.dataset.key === "DESKAI_UI_THEME") {
+      const nextTheme = normalizeUiTheme(seg.dataset.value);
+      applyUiTheme(nextTheme);
+      if (inTauri) void call("set_window_glass", { enabled: nextTheme === "liquid-glass" }).catch(() => undefined);
+    }
+    return set(seg.dataset.key!, seg.dataset.value!, true);
+  }
 
   const reveal = t.closest<HTMLButtonElement>("[data-reveal]");
   if (reveal) {
@@ -212,6 +225,9 @@ content.addEventListener("keydown", (e) => {
 $("revert").addEventListener("click", () => {
   state.values = { ...state.saved };
   applyFont(state.saved.DESKAI_UI_FONT ?? "system");
+  const prevTheme = normalizeUiTheme(state.saved.DESKAI_UI_THEME);
+  applyUiTheme(prevTheme);
+  if (inTauri) void call("set_window_glass", { enabled: prevTheme === "liquid-glass" }).catch(() => undefined);
   state.hotkeyRecordingKey = null;
   state.hotkeyNotice = null;
   updateSavebar();

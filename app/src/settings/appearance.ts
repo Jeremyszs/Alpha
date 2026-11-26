@@ -23,7 +23,7 @@ import {
   normalizeMascotShape,
   renderStaticMascot,
 } from "../mascot";
-import { FONT_CHOICES } from "../ui-prefs";
+import { applyUiTheme, FONT_CHOICES, normalizeUiTheme } from "../ui-prefs";
 import { call, esc, inTauri, labelHtml, set, type SettingsPageModule, state } from "./state";
 
 const DOCK_KEY = "DESKAI_DOCK_COLOR";
@@ -223,6 +223,21 @@ export const appearancePage: SettingsPageModule = {
     icon: iconSvg(Palette),
     groups: [
       {
+        title: "Theme",
+        note: "Switch between crisp solid surfaces and Apple-inspired translucent Liquid Glass with specular rims. Applies live across the dock, chat, command bar, and Settings.",
+        fields: [
+          {
+            kind: "segmented",
+            key: "DESKAI_UI_THEME",
+            label: "Surface style",
+            options: [
+              ["solid", "Solid"],
+              ["liquid-glass", "Liquid Glass"],
+            ],
+          },
+        ],
+      },
+      {
         title: "Mascot",
         note: "Pick Alpha's companion shape and color. It lives on your dock, follows your cursor, and reacts to every state.",
         fields: [{ kind: "custom", id: "mascotstudio" }],
@@ -291,6 +306,7 @@ export const appearancePage: SettingsPageModule = {
   },
 
   afterRender() {
+    applyUiTheme(normalizeUiTheme(state.values.DESKAI_UI_THEME));
     refreshStudio();
     refreshMascotStudio();
   },

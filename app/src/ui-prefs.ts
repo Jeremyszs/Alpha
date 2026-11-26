@@ -16,7 +16,10 @@ export const FONT_CHOICES: { id: string; name: string; stack: string }[] = [
   { id: "manrope", name: "Manrope", stack: '"Manrope Variable", "Segoe UI", system-ui, sans-serif' },
 ];
 
+export type UiTheme = "solid" | "liquid-glass";
+
 export type UiPrefs = {
+  theme: UiTheme;
   font: string;
   /** The dock slides into its edge when idle. */
   autohide: boolean;
@@ -34,6 +37,7 @@ export type UiPrefs = {
 };
 
 export const DEFAULT_PREFS: UiPrefs = {
+  theme: "solid",
   font: "system",
   autohide: true,
   monitor: 0,
@@ -45,11 +49,17 @@ export const DEFAULT_PREFS: UiPrefs = {
   mascotColor: DEFAULT_MASCOT_COLOR,
 };
 
+export function normalizeUiTheme(raw: string | undefined | null): UiTheme {
+  return (raw ?? "").trim().toLowerCase() === "liquid-glass" ? "liquid-glass" : "solid";
+}
+
 export function parsePrefs(values: Record<string, string | undefined>): UiPrefs {
+  const theme = normalizeUiTheme(values.DESKAI_UI_THEME);
   const font = FONT_CHOICES.some((f) => f.id === values.DESKAI_UI_FONT) ? (values.DESKAI_UI_FONT as string) : DEFAULT_PREFS.font;
   const monitor = Number.parseInt(values.DESKAI_DOCK_MONITOR ?? "", 10);
   const dockColor = normalizeHex(values.DESKAI_DOCK_COLOR, DEFAULT_DOCK);
   return {
+    theme,
     font,
     autohide: values.DESKAI_DOCK_AUTOHIDE !== "0",
     monitor: Number.isFinite(monitor) && monitor >= 0 ? monitor : 0,
@@ -65,6 +75,10 @@ export function parsePrefs(values: Record<string, string | undefined>): UiPrefs 
   };
 }
 
+export function applyUiTheme(theme: UiTheme) {
+  document.documentElement.dataset.uiTheme = theme;
+}
+
 export function applyFont(id: string) {
   const choice = FONT_CHOICES.find((f) => f.id === id) ?? FONT_CHOICES[0];
   document.documentElement.style.setProperty("--font-ui", choice.stack);
@@ -72,10 +86,11 @@ export function applyFont(id: string) {
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 
-/** Load saved preferences, apply the font, and call `onChange` whenever Settings saves new ones. */
+/** Load saved preferences, apply the font & theme, and call `onChange` whenever Settings saves new ones. */
 export async function initUiPrefs(onChange?: (prefs: UiPrefs) => void): Promise<UiPrefs> {
   let prefs = DEFAULT_PREFS;
   applyFont(prefs.font);
+  applyUiTheme(prefs.theme);
   if (!inTauri) return prefs;
 
   const { invoke } = await import("@tauri-apps/api/core");
@@ -84,11 +99,13 @@ export async function initUiPrefs(onChange?: (prefs: UiPrefs) => void): Promise<
   if (loaded) {
     prefs = parsePrefs(loaded.values);
     applyFont(prefs.font);
+    applyUiTheme(prefs.theme);
   }
   let rawText = loaded?.values.DESKAI_DOCK_TEXT ?? "auto";
   await listen<Record<string, string>>("ui-settings-changed", (e) => {
     if (e.payload.DESKAI_DOCK_TEXT !== undefined) rawText = e.payload.DESKAI_DOCK_TEXT;
     const merged: Record<string, string | undefined> = {
+      DESKAI_UI_THEME: prefs.theme,
       DESKAI_UI_FONT: prefs.font,
       DESKAI_DOCK_AUTOHIDE: prefs.autohide ? "1" : "0",
       DESKAI_DOCK_MONITOR: String(prefs.monitor),
@@ -102,6 +119,7 @@ export async function initUiPrefs(onChange?: (prefs: UiPrefs) => void): Promise<
     };
     prefs = parsePrefs(merged);
     applyFont(prefs.font);
+    applyUiTheme(prefs.theme);
     onChange?.(prefs);
   });
   return prefs;

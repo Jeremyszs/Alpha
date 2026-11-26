@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::window::{Effect, EffectsBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
 mod hotkeys;
@@ -46,6 +47,18 @@ struct TrayItems {
 }
 
 struct CommandOpenedAt(Mutex<Option<Instant>>);
+
+struct ChatTiming {
+    opened: Mutex<Option<Instant>>,
+    closed: Mutex<Option<Instant>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ChatAnchor {
+    x: i32,
+    y: i32,
+    edge: String,
+}
 
 struct PendingUpdate {
     update: tauri_plugin_updater::Update,
@@ -743,6 +756,14 @@ fn settings_save(
                 || k.starts_with("DESKAI_MASCOT_")
         })
         .collect();
+    if let Some(theme) = values.get("DESKAI_UI_THEME") {
+        let glass = theme.trim().eq_ignore_ascii_case("liquid-glass");
+        for label in ["settings", "chat", "command"] {
+            if let Some(w) = app.get_webview_window(label) {
+                apply_window_backdrop(&w, glass);
+            }
+        }
+    }
     if !ui.is_empty() {
         let _ = app.emit("ui-settings-changed", ui);
     }
@@ -798,15 +819,43 @@ fn command_in_open_grace(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+fn is_glass_theme() -> bool {
+    load_effective_env()
+        .get("DESKAI_UI_THEME")
+        .map(|v| v.trim().eq_ignore_ascii_case("liquid-glass"))
+        .unwrap_or(false)
+}
+
+fn apply_window_backdrop(w: &tauri::WebviewWindow, glass: bool) {
+    if glass {
+        let _ = w.set_effects(Some(
+            EffectsBuilder::new()
+                .effect(Effect::Acrylic)
+                .build(),
+        ));
+    } else {
+        let _ = w.set_effects(None);
+    }
+    #[cfg(windows)]
+    if let Ok(raw) = w.hwnd() {
+        win::set_system_backdrop_acrylic(raw.0 as isize, glass);
+        if w.label() == "chat" || w.label() == "command" {
+            win::set_rounded_corners(raw.0 as isize, glass);
+        }
+    }
+}
+
 fn open_command(app: &AppHandle, toggle: bool) {
     const W: f64 = 520.0;
     const H: f64 = 64.0;
+    let glass = is_glass_theme();
     if let Some(w) = app.get_webview_window("command") {
         if toggle && w.is_visible().unwrap_or(false) {
             let _ = w.hide();
             return;
         }
         mark_command_opened(app);
+        apply_window_backdrop(&w, glass);
         if let Some((x, y)) = command_position(app, W) {
             let _ = w.set_position(LogicalPosition::new(x, y));
         }
@@ -830,6 +879,9 @@ fn open_command(app: &AppHandle, toggle: bool) {
         .resizable(false)
         .shadow(false)
         .focused(true);
+    if glass {
+        builder = builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
+    }
     if let Some((x, y)) = command_position(app, W) {
         builder = builder.position(x, y);
     } else {
@@ -848,6 +900,7 @@ fn open_command(app: &AppHandle, toggle: bool) {
             });
             #[cfg(windows)]
             if let Ok(raw) = w.hwnd() {
+                win::set_rounded_corners(raw.0 as isize, glass);
                 win::focus_command_window(raw.0 as isize);
             }
             let _ = w.set_focus();
@@ -857,23 +910,161 @@ fn open_command(app: &AppHandle, toggle: bool) {
     }
 }
 
+fn emit_chat_visibility(app: &AppHandle, open: bool) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("overlay") {
+            let _ = w.emit("chat-visibility", serde_json::json!({ "open": open }));
+        }
+    }
+}
+
+fn mark_chat_opened(app: &AppHandle) {
+    if let Ok(mut slot) = app.state::<ChatTiming>().opened.lock() {
+        *slot = Some(Instant::now());
+    }
+}
+
+fn mark_chat_closed(app: &AppHandle) {
+    if let Ok(mut slot) = app.state::<ChatTiming>().closed.lock() {
+        *slot = Some(Instant::now());
+    }
+}
+
+fn chat_in_open_grace(app: &AppHandle) -> bool {
+    app.state::<ChatTiming>()
+        .opened
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .map(|t| t.elapsed() < Duration::from_millis(280))
+        .unwrap_or(false)
+}
+
+fn chat_just_closed(app: &AppHandle) -> bool {
+    app.state::<ChatTiming>()
+        .closed
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .map(|t| t.elapsed() < Duration::from_millis(220))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+async fn hide_chat(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("chat") {
+        let _ = w.hide();
+    }
+    mark_chat_closed(&app);
+    emit_chat_visibility(&app, false);
+}
+
+#[tauri::command]
+async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
+    const W: f64 = 344.0;
+    const H: f64 = 436.0;
+    let glass = is_glass_theme();
+    if let Some(w) = app.get_webview_window("chat") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+            mark_chat_closed(&app);
+            emit_chat_visibility(&app, false);
+            return;
+        }
+        if chat_just_closed(&app) {
+            return;
+        }
+        mark_chat_opened(&app);
+        apply_window_backdrop(&w, glass);
+        let _ = w.set_position(PhysicalPosition::new(anchor.x, anchor.y));
+        let _ = w.show();
+        #[cfg(windows)]
+        if let Ok(raw) = w.hwnd() {
+            win::focus_command_window(raw.0 as isize);
+        }
+        let _ = w.set_focus();
+        let _ = w.emit("chat-open", serde_json::json!({ "edge": anchor.edge }));
+        emit_chat_visibility(&app, true);
+        return;
+    }
+    if chat_just_closed(&app) {
+        return;
+    }
+    mark_chat_opened(&app);
+    let mut builder = WebviewWindowBuilder::new(&app, "chat", WebviewUrl::App("chat.html".into()))
+        .title("Alpha Chat")
+        .inner_size(W, H)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(true);
+    if glass {
+        builder = builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
+    }
+    match builder.build() {
+        Ok(w) => {
+            let _ = w.set_position(PhysicalPosition::new(anchor.x, anchor.y));
+            let w_blur = w.clone();
+            let app_blur = app.clone();
+            w.on_window_event(move |event| {
+                if let WindowEvent::Focused(false) = event {
+                    if !chat_in_open_grace(&app_blur) {
+                        let _ = w_blur.hide();
+                        mark_chat_closed(&app_blur);
+                        emit_chat_visibility(&app_blur, false);
+                    }
+                }
+            });
+            #[cfg(windows)]
+            if let Ok(raw) = w.hwnd() {
+                win::set_rounded_corners(raw.0 as isize, glass);
+                win::focus_command_window(raw.0 as isize);
+            }
+            let _ = w.set_focus();
+            let _ = w.emit("chat-open", serde_json::json!({ "edge": anchor.edge }));
+            emit_chat_visibility(&app, true);
+        }
+        Err(e) => eprintln!("could not open chat window: {e}"),
+    }
+}
+
+#[tauri::command]
+fn set_window_glass(app: AppHandle, enabled: bool) {
+    for label in ["settings", "chat", "command"] {
+        if let Some(w) = app.get_webview_window(label) {
+            apply_window_backdrop(&w, enabled);
+        }
+    }
+}
+
 fn open_settings(app: &AppHandle) {
+    let glass = is_glass_theme();
     if let Some(w) = app.get_webview_window("settings") {
+        apply_window_backdrop(&w, glass);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+    let mut builder = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .title("Alpha Settings")
         .icon(APP_ICON.clone())
         .expect("settings icon")
-        .background_color(tauri::window::Color(0, 0, 0, 255))
+        .transparent(true)
         .inner_size(880.0, 640.0)
         .min_inner_size(740.0, 520.0)
-        .center()
-        .build();
-    if let Err(e) = built {
+        .center();
+    if glass {
+        builder = builder.effects(
+            EffectsBuilder::new()
+                .effect(Effect::Acrylic)
+                .build(),
+        );
+    }
+    if let Err(e) = builder.build() {
         eprintln!("could not open settings: {e}");
     }
 }
@@ -1093,6 +1284,10 @@ pub fn run() {
             stop: Mutex::new(None),
         })
         .manage(CommandOpenedAt(Mutex::new(None)))
+        .manage(ChatTiming {
+            opened: Mutex::new(None),
+            closed: Mutex::new(None),
+        })
         .manage(UpdaterState(tauri::async_runtime::Mutex::new(None)))
         .manage(DockHit(Mutex::new(HashMap::new())));
 
@@ -1115,6 +1310,9 @@ pub fn run() {
             hotkeys_status,
             open_folder,
             hide_command,
+            toggle_chat,
+            hide_chat,
+            set_window_glass,
             overlay_index,
             intro_active,
             monitors_list,

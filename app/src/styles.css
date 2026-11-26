@@ -190,7 +190,46 @@ body {
 }
 
 .seat[data-open="1"] {
-  scale: 1.1;
+  scale: 1.08;
+}
+
+.seat-mascot-btn {
+  background: var(--raised);
+  overflow: visible;
+}
+
+.seat-mascot {
+  width: 34px;
+  height: 34px;
+  display: block;
+  pointer-events: none;
+}
+
+.seat[data-state="done"]::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid var(--green);
+  opacity: 0.75;
+}
+
+.seat[data-state="stopped"]::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid var(--red);
+  opacity: 0.75;
+}
+
+.seat[data-state="watching"]::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid var(--cyan);
+  opacity: 0.65;
 }
 
 .seat svg {
@@ -937,4 +976,91 @@ body {
   .ghost.on .ghost-ring {
     animation: none;
   }
+}
+
+
+/* ================================================================
+   Apple Liquid Glass optional theme (DESKAI_UI_THEME=liquid-glass)
+   ================================================================ */
+
+:root[data-ui-theme="liquid-glass"] .dock-edge {
+  fill: url(#dock-glass-grad);
+  stroke: none;
+  filter: drop-shadow(0 12px 26px rgb(0 0 0 / 0.34));
+}
+
+:root[data-ui-theme="liquid-glass"] .hook-vis {
+  stroke: color-mix(in oklab, var(--dock-fill) 58%, rgb(255 255 255 / 0.22));
+  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.28));
+}
+
+:root[data-ui-theme="liquid-glass"] .seat {
+  background:
+    radial-gradient(110% 80% at 50% -10%, rgb(255 255 255 / 0.28), transparent 58%),
+    linear-gradient(160deg, rgb(255 255 255 / 0.14) 0%, rgb(0 0 0 / 0.1) 100%);
+  backdrop-filter: blur(18px) saturate(190%);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.22),
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.18),
+    0 5px 14px -2px rgb(0 0 0 / 0.26);
+}
+
+:root[data-ui-theme="liquid-glass"] .seat.quiet {
+  background:
+    radial-gradient(110% 80% at 50% -10%, rgb(255 255 255 / 0.14), transparent 60%),
+    rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.12);
+}
+
+:root[data-ui-theme="liquid-glass"] .seat:hover {
+  background:
+    radial-gradient(110% 80% at 50% -10%, rgb(255 255 255 / 0.36), transparent 58%),
+    linear-gradient(160deg, rgb(255 255 255 / 0.22) 0%, rgb(255 255 255 / 0.06) 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.32),
+    0 8px 18px -2px rgb(0 0 0 / 0.3);
+}
+
+:root[data-ui-theme="liquid-glass"] .panel-card {
+  background:
+    radial-gradient(125% 75% at 50% -22%, rgb(255 255 255 / 0.22), transparent 58%),
+    linear-gradient(
+      155deg,
+      color-mix(in oklab, var(--dock-fill) 62%, rgb(255 255 255 / 0.1)) 0%,
+      color-mix(in oklab, var(--dock-fill) 50%, transparent) 55%,
+      color-mix(in oklab, var(--dock-fill) 68%, transparent) 100%
+    );
+  backdrop-filter: blur(30px) saturate(195%) brightness(1.05);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.22),
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.22),
+    0 20px 44px -10px rgb(0 0 0 / 0.46);
+}
+
+:root[data-ui-theme="liquid-glass"] .shelf-card {
+  background:
+    radial-gradient(120% 75% at 50% -20%, rgb(255 255 255 / 0.18), transparent 60%),
+    linear-gradient(
+      155deg,
+      color-mix(in oklab, var(--dock-fill) 60%, rgb(255 255 255 / 0.08)) 0%,
+      color-mix(in oklab, var(--dock-fill) 52%, transparent) 100%
+    );
+  backdrop-filter: blur(26px) saturate(190%);
+  border: 0;
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.2),
+    0 14px 30px -8px rgb(0 0 0 / 0.4);
+}
+
+:root[data-ui-theme="liquid-glass"] .dock-action,
+:root[data-ui-theme="liquid-glass"] .queue-clear {
+  background: rgb(255 255 255 / 0.13);
+  border: 0;
+  border-radius: 9999px;
+  backdrop-filter: blur(14px);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.2),
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.16);
 }

@@ -16,6 +16,10 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED, HANDLE, HINSTANCE, HWND, LPARAM,
     LRESULT, POINT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
     MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
@@ -109,6 +113,34 @@ fn monitor_dpi(m: HMONITOR) -> u32 {
 
 fn primary_handle() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+/// Apply or clear Windows 11 native DWM rounded corners on a borderless window
+/// so Acrylic / Blur backdrops clip cleanly to rounded corners without sharp bleed.
+pub fn set_rounded_corners(raw: isize, rounded: bool) {
+    let pref = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd(raw),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&pref as *const _) as *const c_void,
+            std::mem::size_of_val(&pref) as u32,
+        );
+    }
+}
+
+/// Explicitly set or clear Windows 11 DWM system backdrop (Acrylic vs None)
+/// so switching from Liquid Glass back to Solid always removes the blur.
+pub fn set_system_backdrop_acrylic(raw: isize, enabled: bool) {
+    let backdrop = if enabled { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd(raw),
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const _) as *const c_void,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+    }
 }
 
 /// Cursor position in physical screen pixels.

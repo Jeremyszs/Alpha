@@ -111,3 +111,33 @@ body {
   stroke-linejoin: round;
 }
 
+
+
+/* ================================================================
+   Apple Liquid Glass optional theme (DESKAI_UI_THEME=liquid-glass)
+   ================================================================ */
+
+:root[data-ui-theme="liquid-glass"] body {
+  padding: 0;
+  background: transparent;
+}
+
+:root[data-ui-theme="liquid-glass"] .bar {
+  border-radius: 8px;
+  background:
+    radial-gradient(120% 90% at 50% -35%, rgb(255 255 255 / 0.22), transparent 62%),
+    linear-gradient(160deg, rgb(24 30 42 / 0.42) 0%, rgb(12 16 24 / 0.34) 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.22),
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.22);
+}
+
+:root[data-ui-theme="liquid-glass"] .orb {
+  box-shadow: 0 0 14px 3px rgb(0 124 247 / 0.72);
+}
+
+:root[data-ui-theme="liquid-glass"] .hint kbd {
+  background: rgb(255 255 255 / 0.13);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.22);
+}
