@@ -759,10 +759,8 @@ fn settings_save(
         .collect();
     if let Some(theme) = values.get("DESKAI_UI_THEME") {
         let glass = theme.trim().eq_ignore_ascii_case("liquid-glass");
-        for label in ["settings", "chat", "command"] {
-            if let Some(w) = app.get_webview_window(label) {
-                apply_window_backdrop(&w, glass);
-            }
+        if let Some(w) = app.get_webview_window("settings") {
+            apply_window_backdrop(&w, glass);
         }
     }
     if !ui.is_empty() {
@@ -840,23 +838,18 @@ fn apply_window_backdrop(w: &tauri::WebviewWindow, glass: bool) {
     #[cfg(windows)]
     if let Ok(raw) = w.hwnd() {
         win::set_system_backdrop_acrylic(raw.0 as isize, glass);
-        if w.label() == "chat" || w.label() == "command" {
-            win::set_rounded_corners(raw.0 as isize, glass);
-        }
     }
 }
 
 fn open_command(app: &AppHandle, toggle: bool) {
     const W: f64 = 520.0;
     const H: f64 = 64.0;
-    let glass = is_glass_theme();
     if let Some(w) = app.get_webview_window("command") {
         if toggle && w.is_visible().unwrap_or(false) {
             let _ = w.hide();
             return;
         }
         mark_command_opened(app);
-        apply_window_backdrop(&w, glass);
         if let Some((x, y)) = command_position(app, W) {
             let _ = w.set_position(LogicalPosition::new(x, y));
         }
@@ -880,9 +873,6 @@ fn open_command(app: &AppHandle, toggle: bool) {
         .resizable(false)
         .shadow(false)
         .focused(true);
-    if glass {
-        builder = builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
-    }
     if let Some((x, y)) = command_position(app, W) {
         builder = builder.position(x, y);
     } else {
@@ -901,7 +891,6 @@ fn open_command(app: &AppHandle, toggle: bool) {
             });
             #[cfg(windows)]
             if let Ok(raw) = w.hwnd() {
-                win::set_rounded_corners(raw.0 as isize, glass);
                 win::focus_command_window(raw.0 as isize);
             }
             let _ = w.set_focus();
@@ -979,7 +968,6 @@ async fn hide_chat(app: AppHandle) {
 async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
     const W: f64 = 344.0;
     const H: f64 = 436.0;
-    let glass = is_glass_theme();
     if let Some(w) = app.get_webview_window("chat") {
         if w.is_visible().unwrap_or(false) {
             let _ = w.hide();
@@ -991,7 +979,6 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
             return;
         }
         mark_chat_opened(&app);
-        apply_window_backdrop(&w, glass);
         let _ = w.set_position(PhysicalPosition::new(anchor.x, anchor.y));
         let _ = w.show();
         #[cfg(windows)]
@@ -1007,7 +994,7 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
         return;
     }
     mark_chat_opened(&app);
-    let mut builder = WebviewWindowBuilder::new(&app, "chat", WebviewUrl::App("chat.html".into()))
+    let builder = WebviewWindowBuilder::new(&app, "chat", WebviewUrl::App("chat.html".into()))
         .title("Alpha Chat")
         .inner_size(W, H)
         .transparent(true)
@@ -1018,9 +1005,6 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
         .shadow(false)
         .visible(false)
         .focused(true);
-    if glass {
-        builder = builder.effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
-    }
     match builder.build() {
         Ok(w) => {
             let _ = w.set_position(PhysicalPosition::new(anchor.x, anchor.y));
@@ -1035,11 +1019,6 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
                     }
                 }
             });
-            #[cfg(windows)]
-            if let Ok(raw) = w.hwnd() {
-                win::set_system_backdrop_acrylic(raw.0 as isize, glass);
-                win::set_rounded_corners(raw.0 as isize, glass);
-            }
             let _ = w.show();
             #[cfg(windows)]
             if let Ok(raw) = w.hwnd() {
@@ -1054,10 +1033,8 @@ async fn toggle_chat(app: AppHandle, anchor: ChatAnchor) {
 
 #[tauri::command]
 fn set_window_glass(app: AppHandle, enabled: bool) {
-    for label in ["settings", "chat", "command"] {
-        if let Some(w) = app.get_webview_window(label) {
-            apply_window_backdrop(&w, enabled);
-        }
+    if let Some(w) = app.get_webview_window("settings") {
+        apply_window_backdrop(&w, enabled);
     }
 }
 

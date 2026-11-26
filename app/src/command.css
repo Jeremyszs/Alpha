@@ -118,18 +118,20 @@ body {
    ================================================================ */
 
 :root[data-ui-theme="liquid-glass"] body {
-  padding: 0;
+  padding: 4px;
   background: transparent;
 }
 
 :root[data-ui-theme="liquid-glass"] .bar {
-  border-radius: 8px;
+  border-radius: 16px;
   background:
     radial-gradient(120% 90% at 50% -35%, rgb(255 255 255 / 0.22), transparent 62%),
-    linear-gradient(160deg, rgb(24 30 42 / 0.42) 0%, rgb(12 16 24 / 0.34) 100%);
+    linear-gradient(160deg, rgb(24 30 42 / 0.62) 0%, rgb(12 16 24 / 0.56) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
   box-shadow:
     inset 0 1px 0 0 rgb(255 255 255 / 0.22),
-    inset 0 -1px 0 0 rgb(0 0 0 / 0.22);
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.22),
+    0 2px 5px rgb(0 0 0 / 0.35);
 }
 
 :root[data-ui-theme="liquid-glass"] .orb {

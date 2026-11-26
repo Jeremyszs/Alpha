@@ -17,8 +17,7 @@ use windows::Win32::Foundation::{
     LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR,
@@ -113,20 +112,6 @@ fn monitor_dpi(m: HMONITOR) -> u32 {
 
 fn primary_handle() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
-}
-
-/// Apply or clear Windows 11 native DWM rounded corners on a borderless window
-/// so Acrylic / Blur backdrops clip cleanly to rounded corners without sharp bleed.
-pub fn set_rounded_corners(raw: isize, rounded: bool) {
-    let pref = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd(raw),
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&pref as *const _) as *const c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
-    }
 }
 
 /// Explicitly set or clear Windows 11 DWM system backdrop (Acrylic vs None)

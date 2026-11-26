@@ -60,7 +60,6 @@ let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let queuedCommand: string | null = null;
 let openedAt = 0;
-let lastAnimAt = performance.now();
 let historyLoaded = false;
 let pinned = false;
 
@@ -122,17 +121,8 @@ function autoSizeInput() {
 }
 
 function focusComposer(edge?: string) {
-  const now = performance.now();
-  openedAt = now;
-  if (edge) {
-    chatEl.dataset.edge = edge;
-    if (now - lastAnimAt > 350) {
-      lastAnimAt = now;
-      chatEl.style.animation = "none";
-      void chatEl.offsetWidth;
-      chatEl.style.animation = "";
-    }
-  }
+  openedAt = performance.now();
+  if (edge) chatEl.dataset.edge = edge;
   input.focus();
   scrollBottom();
   if (!socket || socket.readyState === WebSocket.CLOSED) {
