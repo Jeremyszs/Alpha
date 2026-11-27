@@ -13,7 +13,7 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 2 | Accuracy, Latency & Cost | `Done` | 2026-11-24 |
 | Phase 3 | Everyday Capability & Multi-Monitor | `Done` | 2026-11-24 |
 | Phase 4 | App UX, Trust & Hardware Verification | `Done` | 2026-11-24 |
-| Phase 5 | Engineering Quality & Distribution | `Not Started` | 2026-11-23 |
+| Phase 5 | Engineering Quality & Distribution | `Superseded` (split into Phases 25, 26, 27) | 2026-11-27 |
 | Phase 6 | True Streaming Voice & Low-Latency Pipeline | `Done` | 2026-11-24 |
 | Phase 7 | Adaptive Recorded & AI-Authored Workflows | `Done` | 2026-11-24 |
 | Phase 8 | Personal Memory & Aliases | `Done` | 2026-11-24 |
@@ -33,6 +33,18 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 22 | Profile-Linked Endpoints, Auto-Fallback & Cloud Audio Tests | `Done` | 2026-11-25 |
 | Phase 23 | Smart/Vision Model Routing & Per-Model Cost Telemetry | `Done` | 2026-11-25 |
 | Phase 24 | Settings UI Modularization | `Done` | 2026-11-25 |
+| Phase 25 | Windows CI | `Not Started` | 2026-11-27 |
+| Phase 26 | Real-Screen Verification Pass | `Not Started` | 2026-11-27 |
+| Phase 27 | First-Run Onboarding & Installer | `Not Started` | 2026-11-27 |
+| Phase 28 | Chat Step Timeline | `Not Started` | 2026-11-27 |
+| Phase 29 | Rich Chat Rendering | `Not Started` | 2026-11-27 |
+| Phase 30 | Command Bar Slash Menu & Autocomplete | `Not Started` | 2026-11-27 |
+| Phase 31 | Chat Home View | `Not Started` | 2026-11-27 |
+| Phase 32 | "Ask About This" Region Capture | `Not Started` | 2026-11-27 |
+| Phase 33 | Settings Search | `Not Started` | 2026-11-27 |
+| Phase 34 | Activity Charts | `Not Started` | 2026-11-27 |
+| Phase 35 | Workflow Editor: Reorder, Step Test & Dry Run | `Not Started` | 2026-11-27 |
+| Phase 36 | Watcher Nudges With One-Tap Actions | `Not Started` | 2026-11-27 |
 
 ---
 
@@ -462,7 +474,174 @@ Commit in two clean commits on `main`:
 
 ---
 
-## Recommended Remaining Execution Order
+# Second Wave (Phases 25–36, planned 2026-11-27)
 
-Execute remaining `Not Started` phases one per session in this order:
-**Phase 21 → Phase 22 → Phase 23 → Phase 24 → Phase 5 (CI, First-Run Onboarding & Distribution)**
+Phase 5 is split into 25 (CI) and 27 (onboarding and installer). Phase 26 pays down the live-verification debt that nearly every handoff entry since Phase 12 lists as deferred, so the features after it are built on behavior checked on a real screen.
+
+Rules that apply to every phase below, on top of the Cross-Cutting Guardrails:
+- **UI work** uses the `impeccable`, `antislop` (plus the relevant `antislop-*`) and `design-taste-frontend` skills, and follows `DESIGN.md` (black surfaces, hairlines, `#007cf7`, Lucide icons via `app/src/icons.ts`, reduced motion).
+- **Visual proof:** every UI phase is checked in the browser preview (`npm --prefix app run dev`, see ARCHITECTURE §12) with a screenshot, and ends its HANDOFF entry by listing exactly what still needs checking in the real Tauri window.
+- **Demo data:** every new UI surface works in browser preview with mock data, the same way `settings.html` and `chat.html` already do.
+- **New bus events** go in the `bus.py` docstring and ARCHITECTURE §7.1 in the same session.
+
+---
+
+## Phase 25: Windows CI
+
+**Goal:** Every push and PR to `main` runs the full check suite on Windows.
+
+- **Files:** `.github/workflows/ci.yml` (new), `AGENTS.md`, `docs/ARCHITECTURE.md` §12
+- **Spec:**
+  1. `windows-latest`, triggered on push and pull_request to `main`. Cache uv, npm and cargo.
+  2. Jobs: Python tests (`uv run --project agent python -m unittest discover -s agent/tests -v`), frontend (`npm ci`, `npx tsc --noEmit`, `npm run build`, `node --experimental-strip-types --test tests/settings.test.ts`), Rust (`cargo check` and `cargo test --lib`), extension (`node --check` on every `extension/*.js`).
+  3. Tests that need a microphone, a real display, COM/UI Automation or a network model must skip cleanly in CI (environment flag such as `DESKAI_CI=1`), never fail. List which ones skip in the HANDOFF entry.
+- **Done when:** the workflow passes on a pushed branch. Pushing needs the user's OK.
+
+---
+
+## Phase 26: Real-Screen Verification Pass
+
+**Goal:** Close the "live smoke test deferred" gaps from Phases 12–24 and the recent dock, chat and intro work.
+
+- **Mode:** run with the user at the machine. The agent writes the checklist, launches the app, drives what it can, asks the user to look at and confirm what it cannot, and fixes what breaks.
+- **Spec:**
+  1. Build `docs/VERIFY.md`: one checklist line per deferred item, collected from the *Missed / Deferred* sections of `docs/HANDOFF.md`, plus dock visibility over light, dark and colored apps, auto-hide strip, click-through, intro on WebView2, chat window open/pin/drag, all 12 Settings pages.
+  2. Work through it in the real Tauri app. Mark each line Pass / Fail / Not checkable, with a note.
+  3. Fix the failures that are small. Make anything larger its own entry under *Mistakes / Unresolved Issues* in HANDOFF.
+- **Done when:** every line in `docs/VERIFY.md` has a result, and the user has confirmed the visual ones themselves.
+
+---
+
+## Phase 27: First-Run Onboarding & Installer
+
+**Goal:** Someone who never edits `.env` can install Alpha and give it a first command.
+
+- **Files:** `app/onboarding.html` + `app/src/onboarding.ts` + `app/src/onboarding.css` (new focusable window), `app/vite.config.ts`, `app/src-tauri/src/lib.rs`, `app/src-tauri/tauri.conf.json`, `agent/src/deskai/config.py`, `README.md`
+- **Spec:**
+  1. **Onboarding window** opens on first launch (no `~/.deskai/onboarded` marker) and from Settings → About → "Run setup again". Steps: welcome → model (provider preset or Saved Endpoint, API key, live test with `probe`) → microphone (pick device, live level meter, a "say something" transcription test) → voice (preview TTS) → Chrome (optional, links to pairing) → first command (suggested phrase, shows the dock reacting). Each step can be skipped except the model step.
+  2. **Config location:** installed builds read and write `%USERPROFILE%\.deskai\.env`; dev keeps repo-root `.env`. Copy `.env.example` defaults on first run.
+  3. **Packaging:** Python agent as a managed `uv` runtime under `%LOCALAPPDATA%\Deskai` (CPU default, optional GPU extra), NSIS installer via `npx tauri build`, updater signing documented.
+- **Design:** one centered card per step, a step row at the top, primary action in `#007cf7`, the mascot from `mascot.ts` reacting on each success.
+- **Done when:** onboarding runs end to end in preview with mocks and in the real app against a real endpoint; the installer builds; a clean install on the user's machine reaches the first command.
+
+---
+
+## Phase 28: Chat Step Timeline
+
+**Goal:** The mini chat shows what the agent actually did: each tool call as a row, with result and undo.
+
+- **Files:** `agent/src/deskai/agent.py` (`_execute`, around the existing `bus.progress` calls), `agent/src/deskai/bus.py`, `app/src/chat.ts`, `app/src/chat.css`, `app/chat.html`, tests in `agent/tests/`
+- **Spec:**
+  1. New event `{"type": "step", "turn_id", "id", "tool", "label", "status": "running"|"done"|"failed"|"denied", "detail"?, "undo_id"?, "ms"?}`. `label` comes from the existing `LABELS` table. `detail` is the short result, redacted like telemetry and capped (~300 chars). `undo_id` is set when the tool pushed to `safety.UNDO`.
+  2. Chat groups steps under the assistant reply for that turn: a collapsed "N steps · 3.2s" summary while idle, expanded while running. Each row has a Lucide icon per tool group, label, status, duration, and an Undo button that sends the existing undo route and shows `undo_result` inline.
+  3. Confirmation requests show as a step row in `confirm` state, linking to the existing confirm bar.
+- **Done when:** a multi-step command in the real app shows the right rows in order, undo works on a reversible step, and Python tests cover step emission and redaction.
+
+---
+
+## Phase 29: Rich Chat Rendering
+
+**Goal:** Assistant messages render as formatted content, not plain text.
+
+- **Files:** `app/src/chat.ts`, `app/src/chat.css`, a small renderer module (`app/src/chat-render.ts`), `app/tests/`
+- **Spec:**
+  1. Safe markdown subset: paragraphs, bold/italic, inline code, fenced code with a copy button, lists, links (open through the existing Tauri open command, never in the webview). Escape everything else; no raw HTML.
+  2. Windows paths and URLs become chips; clicking a path asks the agent to reveal it (through the existing route if there is one; add one if not, with the path checked by `safety`).
+  3. Streaming captions render progressively without reflow jumps (render the finished part, keep the open tail as plain text).
+- **Done when:** unit tests cover the renderer (escaping, code fences, links, paths), and a streamed reply with code renders cleanly in preview.
+
+---
+
+## Phase 30: Command Bar Slash Menu & Autocomplete
+
+**Goal:** The quick command bar becomes the fastest silent way into everything.
+
+- **Files:** `app/src/command.ts`, `app/src/command.css`, `app/command.html`, `app/src-tauri/src/lib.rs` (window height), `agent/src/deskai/agent.py` / `bus.py` (a suggestions route)
+- **Spec:**
+  1. Typing `/` opens a list under the bar: `/model`, `/profile`, `/workflow <name>`, `/skill <name>`, `/remind`, `/watch`, `/stop`, `/undo`. Typing plain text suggests matching recent commands, memory aliases and saved workflows.
+  2. Agent route `{"type": "suggest", "prefix"}` → `{"type": "suggestions", "items": [{kind, label, insert, hint}]}`, ranked by recency and frequency from history.
+  3. Up/Down to move, Tab to complete, Enter to run, Esc to close. The window grows to fit up to 6 rows and shrinks back. It must still hide right after sending so focus returns to the user's app.
+- **Done when:** keyboard flow works in the real window without stealing focus after send, and ranking has unit tests.
+
+---
+
+## Phase 31: Chat Home View
+
+**Goal:** The empty chat shows what is useful right now.
+
+- **Files:** `app/src/chat.ts`, `app/src/chat.css`, `agent/src/deskai/agent.py` / `bus.py`
+- **Spec:**
+  1. Replace the empty state with: next reminders and schedules (from the scheduler), last 3 result-shelf items, active watchers, and 4 suggested commands (most used, plus one time-of-day suggestion).
+  2. One request on open (`{"type": "home"}` → `{"type": "home", ...}`), refreshed on the relevant existing events.
+  3. Every item is actionable: run, cancel a reminder, stop a watcher, reopen a result.
+- **Done when:** home renders with real data in the app and with mocks in preview, and every action works.
+
+---
+
+## Phase 32: "Ask About This" Region Capture
+
+**Goal:** Drag a box on screen and ask about it.
+
+- **Files:** new focusable capture window (`app/capture.html`, `app/src/capture.ts`), `app/src-tauri/src/lib.rs` (hotkey, window, screen grab), `app/src/chat.ts`, `agent/src/deskai/agent.py`, `agent/src/deskai/tools/vision.py`
+- **Spec:**
+  1. Hotkey (configurable with the existing hotkey system) and a dock action open a full-screen dimmed capture window on the monitor under the cursor. Drag selects; Esc cancels. The overlay itself stays click-through; capture is its own focusable window, per the guardrail.
+  2. The crop (physical pixels, DPI-correct, multi-monitor) goes to chat as an image attachment with a text box focused. Sending makes a turn with the image, which Phase 23 routing sends to the vision model.
+  3. The crop stays in memory only and is never written to disk unless the user saves it.
+- **Done when:** capture works on both monitors at 125% scaling, and a question about a crop gets a vision answer in the real app.
+
+---
+
+## Phase 33: Settings Search
+
+**Goal:** `Ctrl+K` in Settings finds any setting.
+
+- **Files:** `app/src/settings.ts`, `app/src/settings/state.ts`, `app/src/settings.css`, `app/tests/settings.test.ts`
+- **Spec:**
+  1. Build the index from the page module schemas (labels, help text, keys, page name) plus a few synonyms ("api key", "mic", "voice", "dark").
+  2. Search field at the top of the sidebar and on `Ctrl+K`. Results show page and label; choosing one switches page, scrolls to the field, focuses it and flashes a highlight.
+- **Done when:** unit tests cover the index and ranking, and jumping works across all 12 pages in preview.
+
+---
+
+## Phase 34: Activity Charts
+
+**Goal:** Settings → Activity shows spend and usage at a glance.
+
+- **Files:** `app/src/settings/activity.ts`, `app/src/settings.css`, `agent/src/deskai/telemetry.py` (daily series), tests
+- **Spec:**
+  1. Extend `summarize_telemetry()` with a per-day series for the last 14 days: turns, input and output tokens, cache hit %, estimated cost, p50 latency.
+  2. Hand-drawn SVG charts (no chart library): cost bars per day stacked by model, a cache-hit line, a latency sparkline. Read the `dataviz` skill first. Hover shows exact values; empty days show as gaps.
+- **Done when:** the series has unit tests, and charts render with real `telemetry.jsonl` data and with mocks.
+
+---
+
+## Phase 35: Workflow Editor — Reorder, Step Test & Dry Run
+
+**Goal:** The existing editor in Settings → Workflows (`app/src/settings/workflows.ts`) becomes something you can debug in.
+
+- **Files:** `app/src/settings/workflows.ts`, `app/src/settings.css`, `agent/src/deskai/workflows.py`, `agent/src/deskai/tools/workflows.py`, `agent/src/deskai/agent.py`, tests
+- **Spec:**
+  1. Drag to reorder steps (pointer and keyboard: Alt+Up/Down), with duplicate-step.
+  2. "Test step" runs one step on the live desktop with the normal confirmation rules and shows the result inline.
+  3. "Dry run" walks the whole workflow showing which rung each step would use and what it would target, without acting (mark targets with `mark_screen` where possible).
+- **Done when:** reorder persists, a step test and a dry run work in the real app, and Python tests cover dry-run planning.
+
+---
+
+## Phase 36: Watcher Nudges With One-Tap Actions
+
+**Goal:** When the watcher (`tools/watcher.py`, currently `bus.notification(...)` only) sees something, the dock offers the obvious next action.
+
+- **Files:** `agent/src/deskai/tools/watcher.py`, `agent/src/deskai/bus.py`, `agent/src/deskai/agent.py`, `app/src/main.ts`, `app/src/styles.css`, `app/src/chat.ts`
+- **Spec:**
+  1. Watch events can carry `actions: [{label, command}]` (for example "Open file", "Read it to me", "Dismiss"). Suggested actions come from rules first (download finished → open/reveal), with no LLM call.
+  2. The dock shows the nudge as a shelf card with up to 2 buttons. Tapping sends the command as a normal turn, so all confirmation rules apply. Nudges never steal focus and expire after 30 s.
+  3. Per-watch "Don't suggest actions" toggle; global off switch in Settings (`DESKAI_WATCH_NUDGES`).
+- **Done when:** a real download-finished watch shows a nudge, the action runs, and tests cover rule mapping.
+
+---
+
+## Recommended Execution Order
+
+One phase per session, in order: **25 → 26 → 27 → 28 → 29 → 30 → 31 → 32 → 33 → 34 → 35 → 36.**
+Phases 28–36 are independent of each other, so the order after 27 can change if priorities do. Phases 28, 29 and 31 all edit `chat.ts`, so don't run them in parallel sessions. Phase 26 needs the user at the machine.

@@ -1009,3 +1009,26 @@
 
 ### Next Recommended Step
 - Proceed to **Phase 5 (Engineering Quality & Distribution)** in `docs/ROADMAP.md` — the final remaining `Not Started` phase (`.github/workflows/ci.yml`, NSIS/WiX packaging, first-run onboarding, and Tauri updater release signing).
+
+---
+
+## 2026-11-27 — Planning: Second Wave (Phases 25–36)
+
+### Status
+- `Done` (planning only, no code changed)
+
+### Done
+- Added Phases 25–36 to `docs/ROADMAP.md` (tracker rows, specs, execution order). Phase 5 is marked `Superseded` and split into Phase 25 (Windows CI) and Phase 27 (first-run onboarding and installer). Phase 26 is a real-screen verification pass for the live checks deferred since Phase 12.
+- Added `docs/SESSION-PROMPT.md`, a reusable prompt that starts each session on the next `Not Started` phase.
+
+### Verification Run
+- Docs only; no checks run.
+
+### Missed / Deferred
+- None.
+
+### Mistakes / Unresolved Issues
+- `AGENTS.md`, `CLAUDE.md` and `docs/ARCHITECTURE.md` are still untracked in git and should be committed.
+
+### Next Recommended Step
+- Phase 25 (Windows CI), started with `docs/SESSION-PROMPT.md`.
