@@ -106,7 +106,7 @@ uv run --project agent deskai-mics
 uv run --project agent python -m unittest discover -s agent/tests -v
 
 # 2. Frontend TypeScript typecheck, production build, and Settings unit tests
-cd app; npx tsc --noEmit; npm run build; node --experimental-strip-types --test tests/settings.test.ts
+cd app; npx tsc --noEmit; npm run build; npm test
 
 # 3. Rust shell checks & unit tests (required whenever app/src-tauri/** changes)
 cargo check --manifest-path app/src-tauri/Cargo.toml

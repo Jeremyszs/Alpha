@@ -33,7 +33,7 @@ Update this table at the start (`In Progress`) and end (`Done` / `Partial`) of e
 | Phase 22 | Profile-Linked Endpoints, Auto-Fallback & Cloud Audio Tests | `Done` | 2026-11-25 |
 | Phase 23 | Smart/Vision Model Routing & Per-Model Cost Telemetry | `Done` | 2026-11-25 |
 | Phase 24 | Settings UI Modularization | `Done` | 2026-11-25 |
-| Phase 25 | Windows CI | `Not Started` | 2026-11-27 |
+| Phase 25 | Windows CI | `Partial` | 2026-11-27 |
 | Phase 26 | Real-Screen Verification Pass | `Not Started` | 2026-11-27 |
 | Phase 27 | First-Run Onboarding & Installer | `Not Started` | 2026-11-27 |
 | Phase 28 | Chat Step Timeline | `Not Started` | 2026-11-27 |

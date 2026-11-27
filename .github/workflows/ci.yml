@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DESKAI_CI: "1"
+
+jobs:
+  python:
+    name: Python Agent Tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js (for settings.test.ts check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: agent/uv.lock
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix app
+
+      - name: Install Python dependencies
+        run: uv sync --project agent --locked
+
+      - name: Run Python unit tests
+        run: uv run --project agent python -m unittest discover -s agent/tests -v
+
+  frontend:
+    name: Frontend & Extension
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: app
+        run: npx tsc --noEmit
+
+      - name: Vite production build
+        working-directory: app
+        run: npm run build
+
+      - name: Frontend unit tests
+        working-directory: app
+        run: npm test
+
+      - name: Chrome extension syntax check
+        run: node --check extension/background.js extension/content.js
+
+  rust:
+    name: Tauri Rust Shell
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Cargo check
+        run: cargo check --manifest-path app/src-tauri/Cargo.toml
+
+      - name: Cargo lib tests
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml --lib

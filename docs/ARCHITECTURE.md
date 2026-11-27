@@ -673,8 +673,9 @@ All keys are read in `agent/src/deskai/config.py` (prefix `DESKAI_`). Keys marke
   cd app
   npx tsc --noEmit
   npm run build
-  node --experimental-strip-types --test tests/settings.test.ts
+  npm test
   ```
+  *(Note: `npm test` runs `app/scripts/run-tests.mjs`, which bundles `app/tests/settings.test.ts` with `rolldown` before executing `node --test`.)*
 - **Tauri Rust Shell (`app/src-tauri/`):**
   ```powershell
   cargo check --manifest-path app/src-tauri/Cargo.toml
@@ -684,6 +685,14 @@ All keys are read in `agent/src/deskai/config.py` (prefix `DESKAI_`). Keys marke
   ```powershell
   node --check extension/background.js extension/content.js
   ```
+
+### Windows CI (`.github/workflows/ci.yml`)
+- Runs on `windows-latest` (`pwsh`) for every `push` and `pull_request` to `main`, with `DESKAI_CI=1` and `uv`, `npm`, and `cargo` caches enabled.
+- Three parallel jobs:
+  - **`python`:** Sets up Node 22 + `uv`, runs `npm ci --prefix app` (for `test_settings_modularization.py`'s `rolldown` bundle check) and `uv sync --project agent --locked`, then `uv run --project agent python -m unittest discover -s agent/tests -v`.
+  - **`frontend`:** Runs `npm ci`, `npx tsc --noEmit`, `npm run build`, `npm test` in `app/`, plus `node --check extension/background.js extension/content.js`.
+  - **`rust`:** Runs `cargo check` and `cargo test --lib` on `app/src-tauri/Cargo.toml`.
+- **Skipped in CI:** The 2 symlink tests in `agent/tests/test_local_security.py` skip with `WinError 1314` on Windows without Developer Mode / symlink privilege; all hardware, COM/UIA, and network model tests are mocked and pass without a mic, display, or API key.
 
 ### Browser-Only Preview Modes (No Tauri / No Agent)
 Run `npm --prefix app run dev` (`http://localhost:1420`):

@@ -1032,3 +1032,39 @@
 
 ### Next Recommended Step
 - Phase 25 (Windows CI), started with `docs/SESSION-PROMPT.md`.
+
+---
+
+## 2026-11-27 — Phase 25: Windows CI
+
+### Status
+- `Partial` (CI workflow, frontend `npm test` runner, and docs are complete and all local checks pass; awaiting user OK to push and observe the workflow pass on GitHub Actions.)
+
+### Done
+- **GitHub Actions Windows CI (`.github/workflows/ci.yml`):**
+  - Added `CI` workflow triggered on `push` and `pull_request` to `main` with `concurrency` cancellation and `DESKAI_CI=1`.
+  - Configured three `windows-latest` (`pwsh`) jobs with caching for `uv` (`agent/uv.lock`), `npm` (`app/package-lock.json`), and `cargo` (`app/src-tauri`):
+    - `python`: sets up Node 22 + `uv`, runs `npm ci --prefix app`, `uv sync --project agent --locked`, and `uv run --project agent python -m unittest discover -s agent/tests -v`.
+    - `frontend`: runs `npm ci`, `npx tsc --noEmit`, `npm run build`, `npm test` in `app/`, and `node --check extension/background.js extension/content.js`.
+    - `rust`: runs `cargo check --manifest-path app/src-tauri/Cargo.toml` and `cargo test --manifest-path app/src-tauri/Cargo.toml --lib`.
+- **Frontend Test Runner (`app/scripts/run-tests.mjs`, `app/package.json`):**
+  - Added `app/scripts/run-tests.mjs` and `"test": "node scripts/run-tests.mjs"` in `app/package.json` to bundle `app/tests/settings.test.ts` with `rolldown` into a temp directory (with `{"type":"module"}`) and execute `node --test`, fixing the `ERR_MODULE_NOT_FOUND` failure from running `node --experimental-strip-types --test tests/settings.test.ts` directly on extensionless TS imports.
+- **Docs (`AGENTS.md`, `docs/ARCHITECTURE.md` §12, `docs/ROADMAP.md`):**
+  - Updated `AGENTS.md` and `docs/ARCHITECTURE.md` §12 to use `npm test` and documented the CI workflow and `DESKAI_CI=1` behavior.
+
+### Verification Run
+- `uv run --project agent python -m unittest discover -s agent/tests -v` (with `DESKAI_CI=1`): **PASS** (207 passed, 2 skipped due to Windows symlink privilege `WinError 1314`, 209 total).
+- `cd app; npx tsc --noEmit; npm run build; npm test`: **PASS** (0 TS errors, Vite build succeeded, 8/8 Settings TS tests passed).
+- `cargo check --manifest-path app/src-tauri/Cargo.toml` & `cargo test --manifest-path app/src-tauri/Cargo.toml --lib`: **PASS** (7/7 Rust lib tests passed).
+- `node --check extension/background.js extension/content.js`: **PASS**.
+
+### Missed / Deferred
+- Pushing a branch to GitHub and observing the `CI` workflow pass on `windows-latest` runners (requires user OK to commit and push).
+- **Tests that skip in CI:** `test_local_security.py` skips 2 symlink tests on Windows without Developer Mode / symlink privilege (`WinError 1314`). All microphone, display, COM/UIA, and network model tests are mocked and run without skips.
+
+### Mistakes / Unresolved Issues
+- `docs/ROADMAP.md`, `AGENTS.md`, and `docs/ARCHITECTURE.md` §12 previously listed `node --experimental-strip-types --test tests/settings.test.ts`, which fails directly due to extensionless imports; replaced with `npm test` (`app/scripts/run-tests.mjs`).
+- `AGENTS.md`, `CLAUDE.md`, and `docs/ARCHITECTURE.md` remain untracked from earlier sessions alongside the new Phase 25 files until committed.
+
+### Next Recommended Step
+- Commit and push to verify `.github/workflows/ci.yml` on GitHub Actions (marking Phase 25 `Done` once green), or proceed to **Phase 26 (Real-Screen Verification Pass)** with the user at the machine.
